@@ -1,0 +1,89 @@
+; Fibonacci.wal (Web Assembly Language) example program
+;
+; import function env.print_i32(x: i32) -> void
+;
+; export function fibonacci(count: i32) -> i32
+;     var a: i32 = 0
+;     var b: i32 = 1
+;     var i: i32 = 0
+;     var temp: i32 = 0
+;
+;     block loop
+;        env.print_i32(a)
+;
+;         temp = a + b
+;         a = b
+;         b = temp
+;
+;         i = i + 1
+;         if (i < count) branch loop
+;     end
+; end
+
+SECTION_HEADER
+
+SECTION SECTION_TYPE
+define_type FUNCTION i32 -> void
+SECTION_END
+
+SECTION SECTION_IMPORT
+define_import env print_i32 FUNCTION_KIND $t_i32__void
+SECTION_END
+
+SECTION SECTION_FUNCTION
+define_function $t_i32__void fibonacci
+SECTION_END
+
+SECTION SECTION_EXPORT
+define_export fibonacci FUNCTION_KIND $f_fibonacci
+SECTION_END
+
+SECTION SECTION_CODE
+define_code i32 count
+    define_locals 
+        i32 a 
+        i32 b 
+        i32 i
+        i32 temp
+    ; a = 0
+    ; i = 0
+
+    ; b = 1
+    i32.const sleb 1
+    local.set $b
+
+    block NO_RETURN @break_loop
+        loop NO_RETURN @continue_loop
+            ; env.print_i32(a)
+            local.get $a
+            call $f_env_print_i32
+
+            ; temp = a + b
+            local.get $a
+            local.get $b
+            i32.add
+            local.set $temp
+
+            ; a = b
+            local.get $b
+            local.set $a
+
+            ; b = temp
+            local.get $temp
+            local.set $b
+
+            ; i = i + 1
+            local.get $i
+            i32.const sleb 1
+            i32.add
+            local.set $i
+
+            ; if i < count: branch loop
+            local.get $i
+            local.get $count
+            i32.lt_s
+            br_if ^continue_loop
+        end
+    end
+code_end
+SECTION_END
