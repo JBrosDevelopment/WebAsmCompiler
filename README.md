@@ -18,13 +18,13 @@ This project is talked about on my youtube channel [JBrosDevelopment](https://ww
 
 ## Updates
 
-I will update the [DEVLOG](./devlog.md) as I progress through the project. Treat this almost as a blog of my progress.
+I will update the [DEVLOG](./DEVLOG.md) as I progress through the project. Treat this almost as a blog of my progress.
 
 I also do have a [youtube channel](https://www.youtube.com/@JBrosDevelopment) and a [blog](https://jbrosdev.hashnode.dev), where I will be posting progress videos and blog posts about this project. 
 
 ## LICENSE
 
-This project is licensed under the Apache License 2.0. See the [LICENSE](./LICENSE) file for details.
+This project is licensed under the Apache License 2.0. See the [LICENSE](./LICENSE.txt) file for details.
 
 ## Community
 
