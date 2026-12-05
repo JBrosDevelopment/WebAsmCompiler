@@ -1,4 +1,4 @@
 export void main() {
-    int a;
-    a = 25;
+    int a = 2;
+    a += 25;
 }

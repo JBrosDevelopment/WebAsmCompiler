@@ -47,12 +47,21 @@ s_output_directory = "Output directory does not exist\0"
 s_output_file = "Output path is not a regular file\0"
 s_memory_out_of_bounds = "Memory out of bounds\0"
 s_lexer_stack_limit = "Lexer stack limit exceeded\0"
+s_invalid_token = "Invalid token\0"
+s_invalid_number = "Invalid numeric literal\0"
+s_invalid_character = "Invalid character literal\0"
+s_invalid_escape = "Invalid escape sequence\0"
+s_unterminated_literal = "Unterminated literal\0"
+s_unterminated_comment = "Unterminated block comment\0"
+s_token_length_limit = "Token length exceeds 255 bytes\0"
 
 other_builtin_type: int = 1 # global
 other_identifier: int = 2 # global
 other_unsigned_integer: int = 3 # global
 other_signed_integer: int = 4 # global
 other_decimal: int = 5 # global
+other_string_literal: int = 6 # global
+other_character_literal: int = 7 # global
 res_export: int = 10 # global
 res_import: int = 11 # global
 res_if: int = 12 # global
@@ -214,7 +223,7 @@ def handle_cli_input():
     while read_index < source_length:
         character = source[read_index]
         read_index += 1
-        if character == 13:  # CR
+        if character == ord('\r'):  # CR
             character = 10  # Replace with LF.
             # Consume the LF following CR, if present.
             if read_index < source_length:
@@ -250,15 +259,38 @@ def handle_cli_output():
         fd_write(2, output_buffer, len(output_buffer), 0) # FOR TESTING PRINT OUTPUT TO STD.ERR INSTEAD OF TO FILE
 
 def read_memory(address: int) -> int:
-    global memory
-    if address >= stack_length:
+    if address < 0 or address >= stack_length:
         runtime_error(s_memory_out_of_bounds)
     return memory[address]
 
+
+def lexer_error(message: str, index: int) -> None:
+    # Compute source coordinates only when an error occurs.
+    line = 1
+    column = 1
+    position = 0
+    while position < index and position < stack_length:
+        if memory[position] == 10:
+            line += 1
+            column = 1
+        else:
+            column += 1
+        position += 1
+    print_string("Compiler: ")
+    print_string(message)
+    print_string(" at line ")
+    print_i32(line)
+    print_string(", column ")
+    print_i32(column)
+    print_char(10)
+    exit_program(1)
+
+
 def isWhiteSpace(index: int) -> int:
-    if index > stack_length - 1:
+    if index < 0 or index >= stack_length:
         return -1
-    return 1 if memory[index] == ord(' ') or memory[index] == ord('\t') or memory[index] == ord('\n') else 0
+    char = memory[index]
+    return 1 if char == ord(' ') or char == ord('\n') or char == ord('\t') or char == ord('\r') or char == 11 or char == 12 else 0
 
 def skipWhiteSpace(index: int) -> int:
     while isWhiteSpace(index) == 1:
@@ -266,115 +298,142 @@ def skipWhiteSpace(index: int) -> int:
     return index
 
 def isIndexDegit(index: int) -> int:
-    return 1 if (memory[index] >= ord('0') and memory[index] <= ord('9')) else 0
+    if index < 0 or index >= stack_length:
+        return 0
+    return 1 if memory[index] >= ord('0') and memory[index] <= ord('9') else 0
+
+def isAlphabetic(index: int) -> int:
+    if index < 0 or index >= stack_length:
+        return 0
+    char = memory[index]
+    return 1 if (char >= ord('A') and char <= ord('Z')) or (char >= ord('a') and char <= ord('z')) else 0
+
+def isIdentifierStart(index: int) -> int:
+    if index < 0 or index >= stack_length:
+        return 0
+    return 1 if isAlphabetic(index) or memory[index] == ord('_') else 0
+
+def isIdentifierPart(index: int) -> int:
+    return 1 if isIdentifierStart(index) or isIndexDegit(index) else 0
 
 def isOperator(index: int) -> bool:
-    return memory[index] == ord('-') \
-        or memory[index] == ord('=') \
-        or memory[index] == ord('+') \
-        or memory[index] == ord('[') \
-        or memory[index] == ord(']') \
-        or memory[index] == ord('{') \
-        or memory[index] == ord('}') \
-        or memory[index] == ord('|') \
-        or memory[index] == ord('\\') \
-        or memory[index] == ord(';') \
-        or memory[index] == ord(':') \
-        or memory[index] == ord('\'') \
-        or memory[index] == ord('"') \
-        or memory[index] == ord(',') \
-        or memory[index] == ord('<') \
-        or memory[index] == ord('>') \
-        or memory[index] == ord('/') \
-        or memory[index] == ord('?') \
-        or memory[index] == ord('!') \
-        or memory[index] == ord('@') \
-        or memory[index] == ord('#') \
-        or memory[index] == ord('$') \
-        or memory[index] == ord('%') \
-        or memory[index] == ord('^') \
-        or memory[index] == ord('&') \
-        or memory[index] == ord('*') \
-        or memory[index] == ord('(') \
-        or memory[index] == ord(')') \
-        or memory[index] == ord('`') \
-        or memory[index] == ord('~') \
-        or (memory[index] == ord('.') and index + 1 < stack_length and not isIndexDegit(index + 1))
+    # The dot is always an operator here. Numeric capture has priority in lex().
+    return getOperator(index) != -1
 
 def getEndOfCapture(index: int, capture: int) -> int:
-    while memory[index] != capture:
-        if index >= stack_length:
+    # Return the index of the closing quote, or -1 for an unterminated literal.
+    if index < 0 or index >= stack_length or memory[index] != capture:
+        return -1
+    index += 1
+    while index < stack_length:
+        char = memory[index]
+        if char == capture:
+            return index
+        if char == ord('\n') or char == ord('\r'):
             return -1
+        if char == ord('\\'):
+            index += 1
+            if index >= stack_length or memory[index] == ord('10') or memory[index] == ord('\r'):
+                return -1
         index += 1
-    return index
+    return -1
 
 def getEndOfWord(index: int) -> int:
-    while index < stack_length:
-        if isWhiteSpace(index) or isOperator(index):
-            break
+    while isIdentifierPart(index):
         index += 1
-
     return index
 
 def skipLine(index: int) -> int:
-    while memory[index] != ord('\n'):
-        if index >= stack_length:
-            return -1
+    while index < stack_length and memory[index] != ord('10'):
+        index += 1
+    if index < stack_length:
         index += 1
     return index
 
 def isComment(index: int) -> int:
-    if index + 1 >= stack_length:
-        return -1
-    return memory[index] == ord('/') and memory[index + 1] == ord('/')
+    if index < 0 or index + 1 >= stack_length:
+        return 0
+    if memory[index] != ord('/'):
+        return 0
+    if memory[index + 1] == ord('/'):
+        return 1 # line comment
+    if memory[index + 1] == ord('*'):
+        return 2 # block comment
+    return 0
 
-def equals1(index: int, c1: int) -> int:
-    return memory[index] == c1
+def skipBlockComment(index: int) -> int:
+    start = index
+    index += 2
+    while index + 1 < stack_length:
+        if memory[index] == ord('*') and memory[index + 1] == ord('/'):
+            return index + 2
+        index += 1
+    lexer_error(s_unterminated_comment, start)
+    return stack_length
 
-def equals2(index: int, c1: int, c2: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and (isWhiteSpace(index + 2) == 1 or isOperator(index + 2))
+def equals1(index: int, length: int, c1: int) -> int:
+    if length != 1 or index < 0 or index + 1 > stack_length: return 0
+    return 1 if memory[index] == c1 else 0
 
-def equals3(index: int, c1: int, c2: int, c3: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and (isWhiteSpace(index + 3) == 1 or isOperator(index + 3))
+def equals2(index: int, length: int, c1: int, c2: int) -> int:
+    if length != 2 or index < 0 or index + 2 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 else 0
 
-def equals4(index: int, c1: int, c2: int, c3: int, c4: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and (isWhiteSpace(index + 4) == 1 or isOperator(index + 4))
+def equals3(index: int, length: int, c1: int, c2: int, c3: int) -> int:
+    if length != 3 or index < 0 or index + 3 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 else 0
 
-def equals5(index: int, c1: int, c2: int, c3: int, c4: int, c5: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and (isWhiteSpace(index + 5) == 1 or isOperator(index + 5))
+def equals4(index: int, length: int, c1: int, c2: int, c3: int, c4: int) -> int:
+    if length != 4 or index < 0 or index + 4 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 else 0
 
-def equals6(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and (isWhiteSpace(index + 6) == 1 or isOperator(index + 6))
+def equals5(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int) -> int:
+    if length != 5 or index < 0 or index + 5 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 else 0
 
-def equals7(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and (isWhiteSpace(index + 7) == 1 or isOperator(index + 7))
+def equals6(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int) -> int:
+    if length != 6 or index < 0 or index + 6 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 else 0
 
-def equals8(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and (isWhiteSpace(index + 8) == 1 or isOperator(index + 8))
+def equals7(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int) -> int:
+    if length != 7 or index < 0 or index + 7 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 else 0
 
-def equals9(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and (isWhiteSpace(index + 9) == 1 or isOperator(index + 9))
+def equals8(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int) -> int:
+    if length != 8 or index < 0 or index + 8 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 else 0
 
-def equals10(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and (isWhiteSpace(index + 10) == 1 or isOperator(index + 10))
+def equals9(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int) -> int:
+    if length != 9 or index < 0 or index + 9 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 else 0
 
-def equals11(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and (isWhiteSpace(index + 11) == 1 or isOperator(index + 11))
+def equals10(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
+    if length != 10 or index < 0 or index + 10 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 else 0
 
-def equals12(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and (isWhiteSpace(index + 12) == 1 or isOperator(index + 12))
+def equals11(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int) -> int:
+    if length != 11 or index < 0 or index + 11 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 else 0
 
-def equals13(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and (isWhiteSpace(index + 13) == 1 or isOperator(index + 13))
+def equals12(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int) -> int:
+    if length != 12 or index < 0 or index + 12 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 else 0
 
-def equals14(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and (isWhiteSpace(index + 14) == 1 or isOperator(index + 14))
+def equals13(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int) -> int:
+    if length != 13 or index < 0 or index + 13 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 else 0
 
-def equals15(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and (isWhiteSpace(index + 15) == 1 or isOperator(index + 15))
+def equals14(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int) -> int:
+    if length != 14 or index < 0 or index + 14 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 else 0
 
-def equals16(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int, c16: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and memory[index + 15] == c16 and (isWhiteSpace(index + 16) == 1 or isOperator(index + 16))
+def equals15(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int) -> int:
+    if length != 15 or index < 0 or index + 15 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 else 0
+
+def equals16(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int, c16: int) -> int:
+    if length != 16 or index < 0 or index + 16 > stack_length: return 0
+    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and memory[index + 15] == c16 else 0
 
 # -----------------------------------------------------------------------------
 # Lexer
@@ -382,27 +441,31 @@ def equals16(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c
 
 def update_lexer_stack_pointer(value: int) -> None:
     global lexer_stack_pointer
+    if value < 0 or value > lexer_stack_length:
+        runtime_error(s_lexer_stack_limit)
     lexer_stack_pointer = value
 
 def increment_lexer_stack_pointer(increment: int) -> None:
-    global lexer_stack_pointer
-    lexer_stack_pointer += increment
+    update_lexer_stack_pointer(lexer_stack_pointer + increment)
 
 def write_to_lexer_stack(value: int) -> None:
-    global lexer_buffer
-    if lexer_stack_pointer + 1 >= lexer_stack_length:
+    if lexer_stack_pointer < 0 or lexer_stack_pointer >= lexer_stack_length:
         runtime_error(s_lexer_stack_limit)
+    if value < 0 or value > 255:
+        runtime_error(s_invalid_token)
     lexer_buffer[lexer_stack_pointer] = value
     increment_lexer_stack_pointer(1)
 
 def read_lexer_stack_i32(address: int) -> int:
-    if address + 3 >= lexer_stack_length:
+    if address < 0 or address + 4 > lexer_stack_pointer:
         runtime_error(s_lexer_stack_limit)
     return lexer_buffer[address] + (lexer_buffer[address + 1] << 8) + (lexer_buffer[address + 2] << 16) + (lexer_buffer[address + 3] << 24)
 
 def write_lexer_stack_i32(address: int, value: int) -> None:
-    if address + 3 >= lexer_stack_length:
+    if address != lexer_stack_pointer or address < 0 or address + 4 > lexer_stack_length:
         runtime_error(s_lexer_stack_limit)
+    if value < 0 or value > 0xFFFFFFFF:
+        runtime_error(s_memory_out_of_bounds)
     lexer_buffer[address] = value & 0xFF
     lexer_buffer[address + 1] = (value >> 8) & 0xFF
     lexer_buffer[address + 2] = (value >> 16) & 0xFF
@@ -411,53 +474,63 @@ def write_lexer_stack_i32(address: int, value: int) -> None:
 
 def write_token(type_id: int, length: int, start: int) -> None:
     # tokens are stored as: { type_id: byte, length: byte, start: int }, taking up (1 + 1 + 4) = 6 bytes
+    if type_id <= 0 or type_id > 255 or length <= 0:
+        lexer_error(s_invalid_token, start)
+    if length > 255:
+        lexer_error(s_token_length_limit, start)
+    if start < 0 or start + length > stack_length or start > 0xFFFFFFFF:
+        runtime_error(s_memory_out_of_bounds)
+
+    if lexer_stack_pointer + 6 > lexer_stack_length:
+        lexer_error(s_lexer_stack_limit, start)
+
     write_to_lexer_stack(type_id)
     write_to_lexer_stack(length)
     write_lexer_stack_i32(lexer_stack_pointer, start)
 
-def isKeyword(index: int) -> int:
+def isKeyword(index: int, length: int) -> int:
     # export, import, if, else, while, return, break, continue, struct, typedef
-    if equals6(index, ord('e'), ord('x'), ord('p'), ord('o'), ord('r'), ord('t')):
+    if equals6(index, length, ord('e'), ord('x'), ord('p'), ord('o'), ord('r'), ord('t')):
         return res_export
-    if equals6(index, ord('i'), ord('m'), ord('p'), ord('o'), ord('r'), ord('t')):
+    if equals6(index, length, ord('i'), ord('m'), ord('p'), ord('o'), ord('r'), ord('t')):
         return res_import
-    if equals2(index, ord('i'), ord('f')):
+    if equals2(index, length, ord('i'), ord('f')):
         return res_if
-    if equals4(index, ord('e'), ord('l'), ord('s'), ord('e')):
+    if equals4(index, length, ord('e'), ord('l'), ord('s'), ord('e')):
         return res_else
-    if equals5(index, ord('w'), ord('h'), ord('i'), ord('l'), ord('e')):
+    if equals5(index, length, ord('w'), ord('h'), ord('i'), ord('l'), ord('e')):
         return res_while
-    if equals6(index, ord('r'), ord('e'), ord('t'), ord('u'), ord('r'), ord('n')):
+    if equals6(index, length, ord('r'), ord('e'), ord('t'), ord('u'), ord('r'), ord('n')):
         return res_return
-    if equals5(index, ord('b'), ord('r'), ord('e'), ord('a'), ord('k')):
+    if equals5(index, length, ord('b'), ord('r'), ord('e'), ord('a'), ord('k')):
         return res_break
-    if equals8(index, ord('c'), ord('o'), ord('n'), ord('t'), ord('i'), ord('n'), ord('u'), ord('e')):
+    if equals8(index, length, ord('c'), ord('o'), ord('n'), ord('t'), ord('i'), ord('n'), ord('u'), ord('e')):
         return res_continue
-    if equals6(index, ord('s'), ord('t'), ord('r'), ord('u'), ord('c'), ord('t')):
+    if equals6(index, length, ord('s'), ord('t'), ord('r'), ord('u'), ord('c'), ord('t')):
         return res_struct
-    if equals7(index, ord('t'), ord('y'), ord('p'), ord('e'), ord('d'), ord('e'), ord('f')):
+    if equals7(index, length, ord('t'), ord('y'), ord('p'), ord('e'), ord('d'), ord('e'), ord('f')):
         return res_typedef
     return -1
 
-def isType(index: int) -> int:
+def isType(index: int, length: int) -> int:
     # char, void, float, double, int, long
-    if equals4(index, ord('c'), ord('h'), ord('a'), ord('r')):
+    if equals4(index, length, ord('c'), ord('h'), ord('a'), ord('r')):
         return other_builtin_type
-    if equals4(index, ord('v'), ord('o'), ord('i'), ord('d')):
+    if equals4(index, length, ord('v'), ord('o'), ord('i'), ord('d')):
         return other_builtin_type
-    if equals5(index, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
+    if equals5(index, length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
         return other_builtin_type
-    if equals6(index, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
+    if equals6(index, length, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
         return other_builtin_type
-    if equals3(index, ord('i'), ord('n'), ord('t')):
+    if equals3(index, length, ord('i'), ord('n'), ord('t')):
         return other_builtin_type
-    if equals4(index, ord('l'), ord('o'), ord('n'), ord('g')):
+    if equals4(index, length, ord('l'), ord('o'), ord('n'), ord('g')):
         return other_builtin_type
     return -1
 
 def getDoubleOperator(index: int) -> int:
-    if index + 1 > stack_length:
-        runtime_error(s_memory_out_of_bounds)
+    if index < 0 or index + 1 >= stack_length:
+        return -1
     if memory[index] == ord('=') and memory[index + 1] == ord('='): return op_eq
     if memory[index] == ord('+') and memory[index + 1] == ord('='): return op_add_assign
     if memory[index] == ord('-') and memory[index + 1] == ord('='): return op_sub_assign
@@ -476,11 +549,12 @@ def getDoubleOperator(index: int) -> int:
     if memory[index] == ord('|') and memory[index + 1] == ord('|'): return op_logical_or
     if memory[index] == ord('+') and memory[index + 1] == ord('+'): return op_increment
     if memory[index] == ord('-') and memory[index + 1] == ord('-'): return op_decrement
+    if memory[index] == ord('~') and memory[index + 1] == ord('='): return op_bitwise_not_assign
     return -1
 
 def getOperator(index: int) -> int:
-    if index + 1 > stack_length:
-        runtime_error(s_memory_out_of_bounds)
+    if index < 0 or index >= stack_length:
+        return -1
 
     double = getDoubleOperator(index)
     if double != -1: 
@@ -520,86 +594,163 @@ def getOperator(index: int) -> int:
     else: return -1
 
 def isValidIdentifier(index: int, length: int) -> int:
-    if index + length > stack_length:
-        runtime_error(s_memory_out_of_bounds)
-    
-    if length == 0:
+    if index < 0 or length <= 0 or index + length > stack_length:
         return -1
-    
-    if (memory[index] >= ord('a') and (memory[index] <= ord('z')) or (memory[index] >= ord('A')) or memory[index] <= ord('Z')) or memory[index] == ord('_'):
-        return other_identifier
-    
-    return -1
-
-def isNumber(index: int, length: int) -> int:
-    if index + length > stack_length:
-        runtime_error(s_memory_out_of_bounds)
-
-    found_decimal = 0
-
-    end = length + index
+    if not isIdentifierStart(index):
+        return -1
+    end = index + length
+    index += 1
     while index < end:
-        if memory[index] == ord('.'):
-            if found_decimal == 0:
-                found_decimal = 1
-            else: 
-                return -1
-        elif not isIndexDegit(index):
+        if not isIdentifierPart(index):
             return -1
         index += 1
-    return other_decimal if found_decimal == 1 else other_unsigned_integer
+    return other_identifier
+
+def isNumberStart(index: int) -> int:
+    if index < 0 or index >= stack_length:
+        return 0
+    return 1 if isIndexDegit(index) or (memory[index] == 46 and isIndexDegit(index + 1)) else 0
+
+def captureNumber(index: int) -> int:
+    start = index
+    while isIndexDegit(index):
+        index += 1
+    if index < stack_length and memory[index] == 46:
+        index += 1
+        while isIndexDegit(index):
+            index += 1
+
+    if index < stack_length and (isIdentifierStart(index) or memory[index] == 46):
+        lexer_error(s_invalid_number, start)
+    return index
+
+def isNumber(index: int, length: int) -> int:
+    if index < 0 or length <= 0 or index + length > stack_length:
+        return -1
+    found_decimal = 0
+    found_digit = 0
+    end = index + length
+    while index < end:
+        if memory[index] == 46:
+            if found_decimal:
+                return -1
+            found_decimal = 1
+        elif isIndexDegit(index):
+            found_digit = 1
+        else:
+            return -1
+        index += 1
+    if not found_digit:
+        return -1
+    return other_decimal if found_decimal else other_unsigned_integer
+
+def isHexDigit(index: int) -> int:
+    if index < 0 or index >= stack_length:
+        return 0
+    char = memory[index]
+    return 1 if isIndexDegit(index) or (char >= ord('A') and char <= ord('F')) or (char >= 97 and char <= 102) else 0
+
+def validateLiteral(start: int, end: int, capture: int) -> int:
+    index = start + 1
+    character_count = 0
+    while index < end:
+        if memory[index] == 92:
+            escape_start = index
+            index += 1
+            if index >= end:
+                lexer_error(s_invalid_escape, escape_start)
+            char = memory[index]
+            if char == 120: # \x followed by one or more hex digits
+                index += 1
+                if index >= end or not isHexDigit(index):
+                    lexer_error(s_invalid_escape, escape_start)
+                while index < end and isHexDigit(index):
+                    index += 1
+            elif char >= 48 and char <= 55: # up to three octal digits
+                count = 0
+                while index < end and count < 3 and memory[index] >= 48 and memory[index] <= 55:
+                    index += 1
+                    count += 1
+            elif char == 39 or char == 34 or char == 63 or char == 92 or char == 97 or char == 98 or char == 102 or char == 110 or char == 114 or char == 116 or char == 118:
+                index += 1
+            else:
+                lexer_error(s_invalid_escape, escape_start)
+        else:
+            index += 1
+        character_count += 1
+    if capture == 39:
+        if character_count != 1:
+            lexer_error(s_invalid_character, start)
+        return other_character_literal
+    return other_string_literal
 
 def getTypeId(index: int, length: int) -> int:
-    keyword = isKeyword(index)
-    if keyword != -1:
-        return keyword
-    num = isNumber(index, length)
-    if num != -1:
-        return num
-    op = getOperator(index)
-    if op != -1:
-        return op
-    ty = isType(index)
-    if ty != -1:
-        return ty
-    ident = isValidIdentifier(index, length)
-    if ident != -1:
-        return ident
+    if index < 0 or length <= 0 or index + length > stack_length:
+        return -1
+    char = memory[index]
+    if char == 34 or char == 39:
+        end = getEndOfCapture(index, char)
+        if end != index + length - 1:
+            return -1
+        return validateLiteral(index, end, char)
+    if isIdentifierStart(index):
+        if isValidIdentifier(index, length) == -1:
+            return -1
+        keyword = isKeyword(index, length)
+        if keyword != -1:
+            return keyword
+        ty = isType(index, length)
+        if ty != -1:
+            return ty
+        return other_identifier
+    if isNumberStart(index):
+        return isNumber(index, length)
+    double = getDoubleOperator(index)
+    if double != -1:
+        return double if length == 2 else -1
+    if length == 1:
+        return getOperator(index)
     return -1
 
 def lex():
+    update_lexer_stack_pointer(0)
     index = 0
     while index < stack_length:
+        index = skipWhiteSpace(index)
+        if index >= stack_length:
+            break
         start = index
-        length = getEndOfWord(index) - index
-        if length == 0: length = 1
-
-        if memory[index] == ord('"'):
-            length = getEndOfCapture(index, ord('"')) - index
-        if memory[index] == ord('\''):
-            length = getEndOfCapture(index, ord('\'')) - index
-            if length != 2:
-                pass
-                # error invalid character literal
-
-        if length < 0:
-            runtime_error(s_lexer_stack_limit)
-        if isComment(start) == 1:
+        comment = isComment(index)
+        if comment == 1:
             index = skipLine(index)
             continue
+        if comment == 2:
+            index = skipBlockComment(index)
+            continue
 
-        if isOperator(start) and getDoubleOperator(start) != -1:
-            length += 1
-            index += 1
+        char = memory[index]
+        if char == 34 or char == 39:
+            end = getEndOfCapture(index, char)
+            if end == -1:
+                lexer_error(s_unterminated_literal, start)
+            index = end + 1
+        elif isNumberStart(index):
+            index = captureNumber(index)
+        elif isIdentifierStart(index):
+            index = getEndOfWord(index)
+        elif isOperator(index):
+            if getDoubleOperator(index) != -1:
+                index += 2
+            else:
+                index += 1
+        else:
+            lexer_error(s_invalid_token, start)
 
+        length = index - start
         type_id = getTypeId(start, length)
-        
-        if type_id == -1:
-            pass # error invalid token
-        
+        if type_id == -1 or length <= 0:
+            lexer_error(s_invalid_token, start)
         write_token(type_id, length, start)
-
-        index = skipWhiteSpace(index + length)
 
 # -----------------------------------------------------------------------------
 # Parser
@@ -619,16 +770,6 @@ def compile():
 
 def main():
     lex()
-    
-    i = 0
-    while i < lexer_stack_pointer:
-        print(
-            lexer_buffer[i],
-            lexer_buffer[i + 1],
-            read_lexer_stack_i32(i + 2)
-        )
-        i += 6
-
     parse()
     compile()
 
@@ -637,4 +778,5 @@ def _start():
     main()
     handle_cli_output()
 
-_start()
+if __name__ == "__main__":
+    _start()
