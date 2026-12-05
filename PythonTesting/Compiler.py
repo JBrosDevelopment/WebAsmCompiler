@@ -12,16 +12,15 @@ OUTPUT_LIMIT = 4 * 1024 * 1024 # global
 memory = [] # global memory
 output_buffer = [] # global output buffer
 
-stack_pointer = 0 # global
 stack_length = 0 # global
 
-lexer_buffer = [] # global token buffer
 lexer_stack_pointer = 0 # global
-lexer_stack_length = 0 # global
+lexer_stack_length = 1024 * 1024 # global
+lexer_buffer = [0] * lexer_stack_length # global token buffer
 
-parser_buffer = [] # global AST buffer
 parser_stack_pointer = 0 # global
-parser_stack_length = 0 # global
+parser_stack_length = 1024 * 1024 # global
+parser_buffer = [] # global AST buffer
 
 codegen_type_buffer = [] # global type buffer 
 codegen_import_buffer = [] # global import buffer 
@@ -51,6 +50,9 @@ s_lexer_stack_limit = "Lexer stack limit exceeded\0"
 
 other_builtin_type: int = 1 # global
 other_identifier: int = 2 # global
+other_unsigned_integer: int = 3 # global
+other_signed_integer: int = 4 # global
+other_decimal: int = 5 # global
 res_export: int = 10 # global
 res_import: int = 11 # global
 res_if: int = 12 # global
@@ -93,6 +95,24 @@ op_bitwise_not: int = 58 # `~` global
 op_bitwise_not_assign: int = 59 # `~=` global
 op_increment: int = 60 # `++` global
 op_decrement: int = 61 # `--` global
+op_left_bracket: int = 62 # `[` global
+op_right_bracket: int = 63 # `]` global
+op_left_parenthesis: int = 64 # `(` global
+op_right_parenthesis: int = 65 # `)` global
+op_left_brace: int = 66 # `{` global
+op_right_brace: int = 67 # `}` global
+op_back_slash: int = 68 # `\` global
+op_semicolon: int = 69 # `;` global
+op_colon: int = 70 # `:` global
+op_single_quote: int = 71 # `'` global
+op_double_quote: int = 72 # `"` global
+op_comma: int = 73 # `,` global
+op_backtick: int = 74 # ` global
+op_question_mark: int = 75 # `?` global
+op_dot: int = 76 # `.` global
+op_at: int = 77 # `@` global
+op_hashtag: int = 78 # `#` global
+op_dollar: int = 79 # `$` global
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -235,19 +255,20 @@ def read_memory(address: int) -> int:
         runtime_error(s_memory_out_of_bounds)
     return memory[address]
 
-def isWhiteSpace(index: int) -> bool:
-    if index < stack_length:
-        runtime_error(s_memory_out_of_bounds)
-    return memory[index] == ord(' ') or memory[index] == ord('\t') or memory[index] == ord('\n')
+def isWhiteSpace(index: int) -> int:
+    if index > stack_length - 1:
+        return -1
+    return 1 if memory[index] == ord(' ') or memory[index] == ord('\t') or memory[index] == ord('\n') else 0
 
 def skipWhiteSpace(index: int) -> int:
-    while isWhiteSpace(index):
+    while isWhiteSpace(index) == 1:
         index += 1
     return index
 
-def isOperator(index: int) -> int:
-    if index < stack_length:
-        runtime_error(s_memory_out_of_bounds)
+def isIndexDegit(index: int) -> int:
+    return 1 if (memory[index] >= ord('0') and memory[index] <= ord('9')) else 0
+
+def isOperator(index: int) -> bool:
     return memory[index] == ord('-') \
         or memory[index] == ord('=') \
         or memory[index] == ord('+') \
@@ -263,7 +284,6 @@ def isOperator(index: int) -> int:
         or memory[index] == ord('"') \
         or memory[index] == ord(',') \
         or memory[index] == ord('<') \
-        or memory[index] == ord('.') \
         or memory[index] == ord('>') \
         or memory[index] == ord('/') \
         or memory[index] == ord('?') \
@@ -279,80 +299,82 @@ def isOperator(index: int) -> int:
         or memory[index] == ord(')') \
         or memory[index] == ord('`') \
         or memory[index] == ord('~') \
+        or (memory[index] == ord('.') and index + 1 < stack_length and not isIndexDegit(index + 1))
 
 def getEndOfCapture(index: int, capture: int) -> int:
     while memory[index] != capture:
         if index >= stack_length:
-            runtime_error(s_memory_out_of_bounds)
+            return -1
         index += 1
     return index
 
 def getEndOfWord(index: int) -> int:
-    while not isWhiteSpace(index) and not isOperator(index):
+    while index < stack_length:
+        if isWhiteSpace(index) or isOperator(index):
+            break
         index += 1
-        if index == stack_length:
-            return index
+
     return index
 
 def skipLine(index: int) -> int:
     while memory[index] != ord('\n'):
         if index >= stack_length:
-            runtime_error(s_memory_out_of_bounds)
+            return -1
         index += 1
     return index
 
 def isComment(index: int) -> int:
     if index + 1 >= stack_length:
-        runtime_error(s_memory_out_of_bounds)
+        return -1
     return memory[index] == ord('/') and memory[index + 1] == ord('/')
 
 def equals1(index: int, c1: int) -> int:
     return memory[index] == c1
 
 def equals2(index: int, c1: int, c2: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and isWhiteSpace(index + 2)
+    return memory[index] == c1 and memory[index + 1] == c2 and (isWhiteSpace(index + 2) == 1 or isOperator(index + 2))
 
 def equals3(index: int, c1: int, c2: int, c3: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and isWhiteSpace(index + 3)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and (isWhiteSpace(index + 3) == 1 or isOperator(index + 3))
 
 def equals4(index: int, c1: int, c2: int, c3: int, c4: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and isWhiteSpace(index + 4)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and (isWhiteSpace(index + 4) == 1 or isOperator(index + 4))
 
 def equals5(index: int, c1: int, c2: int, c3: int, c4: int, c5: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and isWhiteSpace(index + 5)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and (isWhiteSpace(index + 5) == 1 or isOperator(index + 5))
 
 def equals6(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and isWhiteSpace(index + 6)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and (isWhiteSpace(index + 6) == 1 or isOperator(index + 6))
 
 def equals7(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and isWhiteSpace(index + 7)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and (isWhiteSpace(index + 7) == 1 or isOperator(index + 7))
 
 def equals8(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and isWhiteSpace(index + 8)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and (isWhiteSpace(index + 8) == 1 or isOperator(index + 8))
 
 def equals9(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and isWhiteSpace(index + 9)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and (isWhiteSpace(index + 9) == 1 or isOperator(index + 9))
 
 def equals10(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and isWhiteSpace(index + 10)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and (isWhiteSpace(index + 10) == 1 or isOperator(index + 10))
 
 def equals11(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and isWhiteSpace(index + 11)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and (isWhiteSpace(index + 11) == 1 or isOperator(index + 11))
 
 def equals12(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and isWhiteSpace(index + 12)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and (isWhiteSpace(index + 12) == 1 or isOperator(index + 12))
 
 def equals13(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and isWhiteSpace(index + 13)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and (isWhiteSpace(index + 13) == 1 or isOperator(index + 13))
 
 def equals14(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and isWhiteSpace(index + 14)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and (isWhiteSpace(index + 14) == 1 or isOperator(index + 14))
 
 def equals15(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and isWhiteSpace(index + 15)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and (isWhiteSpace(index + 15) == 1 or isOperator(index + 15))
 
 def equals16(index: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int, c16: int) -> int:
-    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and memory[index + 15] == c16 and isWhiteSpace(index + 16)
+    return memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and memory[index + 15] == c16 and (isWhiteSpace(index + 16) == 1 or isOperator(index + 16))
 
 # -----------------------------------------------------------------------------
 # Lexer
@@ -396,84 +418,153 @@ def write_token(type_id: int, length: int, start: int) -> None:
 def isKeyword(index: int) -> int:
     # export, import, if, else, while, return, break, continue, struct, typedef
     if equals6(index, ord('e'), ord('x'), ord('p'), ord('o'), ord('r'), ord('t')):
-        return 10
+        return res_export
     if equals6(index, ord('i'), ord('m'), ord('p'), ord('o'), ord('r'), ord('t')):
-        return 11
+        return res_import
     if equals2(index, ord('i'), ord('f')):
-        return 12
+        return res_if
     if equals4(index, ord('e'), ord('l'), ord('s'), ord('e')):
-        return 13
+        return res_else
     if equals5(index, ord('w'), ord('h'), ord('i'), ord('l'), ord('e')):
-        return 14
+        return res_while
     if equals6(index, ord('r'), ord('e'), ord('t'), ord('u'), ord('r'), ord('n')):
-        return 15
-    if equals6(index, ord('b'), ord('r'), ord('e'), ord('a'), ord('k'), ord('e')):
-        return 16
+        return res_return
+    if equals5(index, ord('b'), ord('r'), ord('e'), ord('a'), ord('k')):
+        return res_break
     if equals8(index, ord('c'), ord('o'), ord('n'), ord('t'), ord('i'), ord('n'), ord('u'), ord('e')):
-        return 17
+        return res_continue
     if equals6(index, ord('s'), ord('t'), ord('r'), ord('u'), ord('c'), ord('t')):
-        return 18
+        return res_struct
     if equals7(index, ord('t'), ord('y'), ord('p'), ord('e'), ord('d'), ord('e'), ord('f')):
-        return 19
+        return res_typedef
     return -1
 
 def isType(index: int) -> int:
     # char, void, float, double, int, long
     if equals4(index, ord('c'), ord('h'), ord('a'), ord('r')):
-        return 1
+        return other_builtin_type
     if equals4(index, ord('v'), ord('o'), ord('i'), ord('d')):
-        return 1
+        return other_builtin_type
     if equals5(index, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
-        return 1
+        return other_builtin_type
     if equals6(index, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
-        return 1
+        return other_builtin_type
     if equals3(index, ord('i'), ord('n'), ord('t')):
-        return 1
+        return other_builtin_type
     if equals4(index, ord('l'), ord('o'), ord('n'), ord('g')):
-        return 1
+        return other_builtin_type
     return -1
 
 def getDoubleOperator(index: int) -> int:
-    if index + 1 < stack_length:
+    if index + 1 > stack_length:
         runtime_error(s_memory_out_of_bounds)
-    if memory[index] == ord('=') + memory[index + 1] == ord('='): return op_eq
-    if memory[index] == ord('+') + memory[index + 1] == ord('='): return op_add_assign
-    if memory[index] == ord('-') + memory[index + 1] == ord('='): return op_sub_assign
-    if memory[index] == ord('*') + memory[index + 1] == ord('='): return op_mul_assign
-    if memory[index] == ord('/') + memory[index + 1] == ord('='): return op_div_assign
-    if memory[index] == ord('%') + memory[index + 1] == ord('='): return op_mod_assign
-    if memory[index] == ord('&') + memory[index + 1] == ord('='): return op_bitwise_and_assign
-    if memory[index] == ord('|') + memory[index + 1] == ord('='): return op_bitwise_or_assign
-    if memory[index] == ord('^') + memory[index + 1] == ord('='): return op_bitwise_xor_assign
-    if memory[index] == ord('<') + memory[index + 1] == ord('='): return op_lte
-    if memory[index] == ord('>') + memory[index + 1] == ord('='): return op_gte
-    if memory[index] == ord('!') + memory[index + 1] == ord('='): return op_neq
-    if memory[index] == ord('>') + memory[index + 1] == ord('>'): return op_shr
-    if memory[index] == ord('<') + memory[index + 1] == ord('<'): return op_shl
-    if memory[index] == ord('&') + memory[index + 1] == ord('&'): return op_logical_and
-    if memory[index] == ord('|') + memory[index + 1] == ord('|'): return op_logical_or
-    if memory[index] == ord('+') + memory[index + 1] == ord('+'): return op_increment
-    if memory[index] == ord('-') + memory[index + 1] == ord('-'): return op_decrement
+    if memory[index] == ord('=') and memory[index + 1] == ord('='): return op_eq
+    if memory[index] == ord('+') and memory[index + 1] == ord('='): return op_add_assign
+    if memory[index] == ord('-') and memory[index + 1] == ord('='): return op_sub_assign
+    if memory[index] == ord('*') and memory[index + 1] == ord('='): return op_mul_assign
+    if memory[index] == ord('/') and memory[index + 1] == ord('='): return op_div_assign
+    if memory[index] == ord('%') and memory[index + 1] == ord('='): return op_mod_assign
+    if memory[index] == ord('&') and memory[index + 1] == ord('='): return op_bitwise_and_assign
+    if memory[index] == ord('|') and memory[index + 1] == ord('='): return op_bitwise_or_assign
+    if memory[index] == ord('^') and memory[index + 1] == ord('='): return op_bitwise_xor_assign
+    if memory[index] == ord('<') and memory[index + 1] == ord('='): return op_lte
+    if memory[index] == ord('>') and memory[index + 1] == ord('='): return op_gte
+    if memory[index] == ord('!') and memory[index + 1] == ord('='): return op_neq
+    if memory[index] == ord('>') and memory[index + 1] == ord('>'): return op_shr
+    if memory[index] == ord('<') and memory[index + 1] == ord('<'): return op_shl
+    if memory[index] == ord('&') and memory[index + 1] == ord('&'): return op_logical_and
+    if memory[index] == ord('|') and memory[index + 1] == ord('|'): return op_logical_or
+    if memory[index] == ord('+') and memory[index + 1] == ord('+'): return op_increment
+    if memory[index] == ord('-') and memory[index + 1] == ord('-'): return op_decrement
     return -1
 
 def getOperator(index: int) -> int:
-    pass
+    if index + 1 > stack_length:
+        runtime_error(s_memory_out_of_bounds)
 
-def isValidIdentifier(index: int) -> int:
-    pass
+    double = getDoubleOperator(index)
+    if double != -1: 
+        return double
 
-def getTypeId(index: int) -> int:
+    elif memory[index] == ord('-'): return op_sub
+    elif memory[index] == ord('='): return op_assign
+    elif memory[index] == ord('+'): return op_add
+    elif memory[index] == ord('['): return op_left_bracket
+    elif memory[index] == ord(']'): return op_right_bracket
+    elif memory[index] == ord('{'): return op_left_brace
+    elif memory[index] == ord('}'): return op_right_brace
+    elif memory[index] == ord('|'): return op_bitwise_or
+    elif memory[index] == ord('\\'): return op_back_slash
+    elif memory[index] == ord(';'): return op_semicolon
+    elif memory[index] == ord(':'): return op_colon
+    elif memory[index] == ord('\''): return op_single_quote
+    elif memory[index] == ord('"'): return op_double_quote
+    elif memory[index] == ord(','): return op_comma
+    elif memory[index] == ord('<'): return op_lt
+    elif memory[index] == ord('.'): return op_dot
+    elif memory[index] == ord('>'): return op_gt
+    elif memory[index] == ord('/'): return op_div
+    elif memory[index] == ord('?'): return op_question_mark
+    elif memory[index] == ord('!'): return op_logical_not
+    elif memory[index] == ord('@'): return op_at
+    elif memory[index] == ord('#'): return op_hashtag
+    elif memory[index] == ord('$'): return op_dollar
+    elif memory[index] == ord('%'): return op_mod
+    elif memory[index] == ord('^'): return op_bitwise_xor
+    elif memory[index] == ord('&'): return op_bitwise_and
+    elif memory[index] == ord('*'): return op_mul
+    elif memory[index] == ord('('): return op_left_parenthesis
+    elif memory[index] == ord(')'): return op_right_parenthesis
+    elif memory[index] == ord('`'): return op_backtick
+    elif memory[index] == ord('~'): return op_bitwise_not
+    else: return -1
+
+def isValidIdentifier(index: int, length: int) -> int:
+    if index + length > stack_length:
+        runtime_error(s_memory_out_of_bounds)
+    
+    if length == 0:
+        return -1
+    
+    if (memory[index] >= ord('a') and (memory[index] <= ord('z')) or (memory[index] >= ord('A')) or memory[index] <= ord('Z')) or memory[index] == ord('_'):
+        return other_identifier
+    
+    return -1
+
+def isNumber(index: int, length: int) -> int:
+    if index + length > stack_length:
+        runtime_error(s_memory_out_of_bounds)
+
+    found_decimal = 0
+
+    end = length + index
+    while index < end:
+        if memory[index] == ord('.'):
+            if found_decimal == 0:
+                found_decimal = 1
+            else: 
+                return -1
+        elif not isIndexDegit(index):
+            return -1
+        index += 1
+    return other_decimal if found_decimal == 1 else other_unsigned_integer
+
+def getTypeId(index: int, length: int) -> int:
     keyword = isKeyword(index)
     if keyword != -1:
         return keyword
-    op = getOperator(index) != -1
+    num = isNumber(index, length)
+    if num != -1:
+        return num
+    op = getOperator(index)
     if op != -1:
         return op
     ty = isType(index)
     if ty != -1:
         return ty
-    if isValidIdentifier(index):
-        return other_identifier
+    ident = isValidIdentifier(index, length)
+    if ident != -1:
+        return ident
     return -1
 
 def lex():
@@ -481,6 +572,7 @@ def lex():
     while index < stack_length:
         start = index
         length = getEndOfWord(index) - index
+        if length == 0: length = 1
 
         if memory[index] == ord('"'):
             length = getEndOfCapture(index, ord('"')) - index
@@ -492,7 +584,7 @@ def lex():
 
         if length < 0:
             runtime_error(s_lexer_stack_limit)
-        if isComment(start):
+        if isComment(start) == 1:
             index = skipLine(index)
             continue
 
@@ -500,14 +592,14 @@ def lex():
             length += 1
             index += 1
 
-        type_id = getTypeId(start)
+        type_id = getTypeId(start, length)
         
         if type_id == -1:
             pass # error invalid token
         
         write_token(type_id, length, start)
 
-        index += 1
+        index = skipWhiteSpace(index + length)
 
 # -----------------------------------------------------------------------------
 # Parser
@@ -527,6 +619,16 @@ def compile():
 
 def main():
     lex()
+    
+    i = 0
+    while i < lexer_stack_pointer:
+        print(
+            lexer_buffer[i],
+            lexer_buffer[i + 1],
+            read_lexer_stack_i32(i + 2)
+        )
+        i += 6
+
     parse()
     compile()
 
