@@ -28,6 +28,7 @@ This Project is to folliow the evolution of the Computers from opcode to program
     - [DATA Section *\[Added in Assembler.0.5\]*](#data-section-added-in-assembler05)
     - [CUSTOM Section *\[Added in Assembler.1.1\]*](#custom-section-added-in-assembler11)
     - [Define Keywords *\[Added in Assembler.1.1\]*](#define-keywords-added-in-assembler11)
+      - [define\_strings *\[Added in Assembler.1.3\]*](#define_strings-added-in-assembler13)
     - [Python Assembler Equivalent](#python-assembler-equivalent)
     - [Implementing the Assembler in WebAsm](#implementing-the-assembler-in-webasm)
     - [Bootstrapping and Adding Versions](#bootstrapping-and-adding-versions)
@@ -44,6 +45,7 @@ This Project is to folliow the evolution of the Computers from opcode to program
       - [assembler.1.0 - Adding WASI to the Assembler](#assembler10---adding-wasi-to-the-assembler)
       - [assembler.1.1 - `define` directives](#assembler11---define-directives)
       - [assembler.1.2 - Updated assembler codebase](#assembler12---updated-assembler-codebase)
+      - [assembler.1.3 - define\_strings keyword](#assembler13---define_strings-keyword)
 - [Compiler](#compiler)
   - [Converting CWeb to WAL example](#converting-cweb-to-wal-example)
   - [Outlining CWeb Version 1](#outlining-cweb-version-1)
@@ -760,6 +762,47 @@ SECTION SECTION_CODE
 SECTION_END
 ```
 
+#### define_strings [*[Added in Assembler.1.3]*](#assembler13---define_strings-keyword)
+
+Assembler 1.3 added the `define_strings` and `define_globals` keywords.
+
+`define_strings` is used to easily define a string. STRING is normal string, STRING_NT is a null terminated string, adding `\0` to the end of the string automatically. This is usefull because escape characters are not supported
+
+```
+define_strings <starting_address> 
+    <name>  <STRING or STRING_NT> <" string "> ; generates $s_name variable
+end
+```
+
+It can be used like this:
+
+```
+define_strings 6000
+    error_1 STRING_NT "Error 1 occured"       ; this is equivalent to: #error_1 0
+    warning_2 STRING_NT "Warning 2 occured"   ; this is equivalent to: #warning_2 16
+end
+```
+
+`define_globals` is used to easily define globals. Each global can have their own type and they will be spaced apart the correct amount.
+
+```
+define_globals <starting_address>
+    <type> <name> ; generates $g_name variable
+    <type> <name2> ; generates $g_name2 variable
+    ...
+end
+```
+
+It can be used like this:
+
+```
+define_globals 5000
+    i32 COUNT
+    i32 stack_ptr
+    i32 stack_length
+end
+```
+
 ### Python Assembler Equivalent
 
 Before I try to implement this in WebAsm, I will write the assembler in python. The finished version is [PythonTesting/Assembler.py](PythonTesting/Assembler.py). What is discouraging is that the final assembler is **880 lines** of python code. This will be a LOT of WebAsm code when I get to converting it. But the python assembler output a binary file based on the input code in the python file at the top. The text file will be the assembly language, and the binary file will be the WebAsm binary. You can run the assembler with the following commands:
@@ -1325,6 +1368,30 @@ The define keywords are a feature I've been wanting to add for a while. I have a
 
 Updated the codebase to use DEFINE syntax for types, imports, functions, memory, exports, function bodies, locals, and data segments. \
 Locals use scoped names such as $index and $result instead of function prefixes or numeric local indices
+
+#### assembler.1.3 - define_strings keyword
+
+Added the `define_strings` and `define_globals` keywords.
+
+`define_strings` is used to easily define a string. STRING is normal string, STRING_NT is a null terminated string, adding `\0` to the end of the string automatically. This is usefull because escape characters are not supported
+
+```
+define_strings <starting_address> 
+    <name>  <STRING or STRING_NT> <" string "> ; generates $s_name variable
+    <name2> <STRING or STRING_NT> <" string "> ; generates $s_name2 variable
+    ...
+end
+```
+
+`define_globals` is used to easily define globals. Each global can have their own type and they will be spaced apart the correct amount.
+
+```
+define_globals <starting_address>
+    <type> <name> ; generates $g_name variable
+    <type> <name2> ; generates $g_name2 variable
+    ...
+end
+```
 
 # Compiler
 

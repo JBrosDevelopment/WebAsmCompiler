@@ -1,0 +1,1205 @@
+; Compiler 0.0: CLI and runtime scaffold implemented so far
+
+define_globals 0 ; start globals at 0 in data memory
+    i32 other_builtin_type ; = 1 
+    i32 other_identifier ; = 2 
+    i32 other_unsigned_integer ; = 3 
+    i32 other_signed_integer ; = 4 
+    i32 other_decimal ; = 5 
+    i32 other_string_literal ; = 6 
+    i32 other_character_literal ; = 7 
+    i32 res_export ; = 10 
+    i32 res_import ; = 11 
+    i32 res_if ; = 12 
+    i32 res_else ; = 13 
+    i32 res_while ; = 14 
+    i32 res_return ; = 15 
+    i32 res_break ; = 16 
+    i32 res_continue ; = 17 
+    i32 res_struct ; = 18 
+    i32 res_typedef ; = 19 
+    i32 op_add ; = 30 ; `+` 
+    i32 op_sub ; = 31 ; `-` 
+    i32 op_mul ; = 32 ; `*` 
+    i32 op_div ; = 33 ; `/` 
+    i32 op_mod ; = 34 ; `%` 
+    i32 op_bitwise_and ; = 35 ; `&` 
+    i32 op_bitwise_or ; = 36 ; `|` 
+    i32 op_bitwise_xor ; = 37 ; `^`  
+    i32 op_shl ; = 38 ; `<<` 
+    i32 op_shr ; = 39 ; `>>` 
+    i32 op_eq ; = 40 ; `==` 
+    i32 op_neq ; = 41 ; `!=` 
+    i32 op_lt ; = 42 ; `<` 
+    i32 op_gt ; = 43 ; `>` 
+    i32 op_lte ; = 44 ; `<=` 
+    i32 op_gte ; = 45 ; `>=` 
+    i32 op_assign ; = 46 ; `=` 
+    i32 op_add_assign ; = 47 ; `+=` 
+    i32 op_sub_assign ; = 48 ; `-=` 
+    i32 op_mul_assign ; = 49 ; `*=` 
+    i32 op_div_assign ; = 50 ; `/=` 
+    i32 op_mod_assign ; = 51 ; `%=` 
+    i32 op_bitwise_and_assign ; = 52 ; `&=` 
+    i32 op_bitwise_or_assign ; = 53 ; `|=` 
+    i32 op_bitwise_xor_assign ; = 54 ; `^=`  
+    i32 op_logical_and ; = 55 ; `&&` 
+    i32 op_logical_or ; = 56 ; `||` 
+    i32 op_logical_not ; = 57 ; `!` 
+    i32 op_bitwise_not ; = 58 ; `~` 
+    i32 op_bitwise_not_assign ; = 59 ; `~=` 
+    i32 op_increment ; = 60 ; `++` 
+    i32 op_decrement ; = 61 ; `--` 
+    i32 op_left_bracket ; = 62 ; `[` 
+    i32 op_right_bracket ; = 63 ; `]` 
+    i32 op_left_parenthesis ; = 64 ; `(` 
+    i32 op_right_parenthesis ; = 65 ; `)` 
+    i32 op_left_brace ; = 66 ; `{` 
+    i32 op_right_brace ; = 67 ; `}` 
+    i32 op_back_slash ; = 68 ; `\` 
+    i32 op_semicolon ; = 69 ; `;` 
+    i32 op_colon ; = 70 ; `:` 
+    i32 op_single_quote ; = 71 ; `'` 
+    i32 op_double_quote ; = 72 ; `"` 
+    i32 op_comma ; = 73 ; `,` 
+    i32 op_backtick ; = 74 ; ` 
+    i32 op_question_mark ; = 75 ; `?` 
+    i32 op_dot ; = 76 ; `.` 
+    i32 op_at ; = 77 ; `@` 
+    i32 op_hashtag ; = 78 ; `;` 
+    i32 op_dollar ; = 79 ; `$` 
+
+    ; CLI state in data memory (memory 0).
+    i32 OUTPUT_LENGTH
+    i32 INPUT_NAME
+    i32 OUTPUT_PATH
+    i32 DIRECTORY_FD
+    i32 ARGC
+    i32 ARG_BYTES
+    i32 IO_COUNT
+    i32 OPENED_FD
+    i32 stack_length
+end
+
+; Declare addresses only; SECTION_DATA below supplies the actual bytes.
+define_strings 1000
+    output_limit STRING_NT "Generated WAL exceeds the output buffer capacity"
+    cli_arguments STRING_NT "Expected two arguments: input.cweb output.wal"
+    input_file STRING_NT "Input file does not exist or is not a regular file"
+    same_input_output STRING_NT "Input and output must be different files"
+    input_limit STRING_NT "Source exceeds the input region capacity"
+    non_ascii_source STRING_NT "Source must contain only ASCII bytes"
+    nul_source STRING_NT "Source must not contain embedded NUL bytes"
+    output_directory STRING_NT "Output directory does not exist"
+    output_file STRING_NT "Output path is not a regular file"
+    memory_out_of_bounds STRING_NT "Memory out of bounds"
+    lexer_stack_limit STRING_NT "Lexer stack limit exceeded"
+    invalid_token STRING_NT "Invalid token"
+    invalid_number STRING_NT "Invalid numeric literal"
+    invalid_character STRING_NT "Invalid character literal"
+    invalid_escape STRING_NT "Invalid escape sequence"
+    unterminated_literal STRING_NT "Unterminated literal"
+    unterminated_comment STRING_NT "Unterminated block comment"
+    token_length_limit STRING_NT "Token length exceeds 255 bytes"
+    assembler_colon STRING_NT "Assembler: "
+    compiler_colon STRING_NT "Compiler: "
+    at_line STRING_NT " at line "
+    comma_column STRING_NT ", column "
+    directory STRING_NT "Expose a working directory with --dir . (guest name . or /)"
+    args_capacity STRING_NT "Command-line argument storage exceeds 32768 bytes"
+    io_error STRING_NT "File input/output operation failed"
+    not_implemented STRING_NT "Compiler stages are not implemented yet"
+end
+
+
+; Fixed buffers in data memory. WASI Preview 1 always dereferences memory 0.
+; 0..999: globals; 1000..4095: strings; 4096..8191: CLI structures/scratch.
+; 8192..40959: argument text; 40960..57343: file I/O staging buffer.
+#INPUT_LIMIT 1048576
+#OUTPUT_LIMIT 1048576
+#IOV 4096
+#PRESTAT 4112
+#INPUT_STAT 4128
+#OUTPUT_STAT 4192
+#PRINT_BUFFER 4256
+#PREOPEN_NAME 4288
+#ARG_POINTERS 4304
+#ARG_BUFFER 8192
+#IO_BUFFER 40960
+#IO_BUFFER_LENGTH 16384
+
+SECTION_HEADER
+
+SECTION SECTION_TYPE
+    ; path_open takes two i64 rights masks; fd_filestat_set_size takes i64 size.
+    define_type FUNCTION i32 i32 i32 i32 i32 i64 i64 i32 i32 -> i32
+    define_type FUNCTION i32 i64 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 i32 -> void
+    define_type FUNCTION i32 i32 i32 -> i32
+    define_type FUNCTION i32 i32 i32 -> void
+    define_type FUNCTION i32 i32 -> void
+    define_type FUNCTION i32 i32 -> i32
+    define_type FUNCTION i32 -> void
+    define_type FUNCTION i32 -> i32
+    define_type FUNCTION void -> void
+SECTION_END
+
+SECTION SECTION_IMPORT
+    define_import wasi_snapshot_preview1 fd_read FUNCTION_KIND $t_i32_i32_i32_i32__i32
+    define_import wasi_snapshot_preview1 fd_write FUNCTION_KIND $t_i32_i32_i32_i32__i32
+    define_import wasi_snapshot_preview1 proc_exit FUNCTION_KIND $t_i32__void
+    define_import wasi_snapshot_preview1 args_sizes_get FUNCTION_KIND $t_i32_i32__i32
+    define_import wasi_snapshot_preview1 args_get FUNCTION_KIND $t_i32_i32__i32
+    define_import wasi_snapshot_preview1 fd_prestat_get FUNCTION_KIND $t_i32_i32__i32
+    define_import wasi_snapshot_preview1 fd_prestat_dir_name FUNCTION_KIND $t_i32_i32_i32__i32
+    define_import wasi_snapshot_preview1 path_open FUNCTION_KIND $t_i32_i32_i32_i32_i32_i64_i64_i32_i32__i32
+    define_import wasi_snapshot_preview1 fd_close FUNCTION_KIND $t_i32__i32
+    define_import wasi_snapshot_preview1 fd_filestat_get FUNCTION_KIND $t_i32_i32__i32
+    define_import wasi_snapshot_preview1 path_filestat_get FUNCTION_KIND $t_i32_i32_i32_i32_i32__i32
+    define_import wasi_snapshot_preview1 fd_filestat_set_size FUNCTION_KIND $t_i32_i64__i32
+SECTION_END
+
+SECTION SECTION_FUNCTION
+    define_function $t_i32__void print_i32
+    define_function $t_i32__void print_char
+    define_function $t_i32__void print_string
+    define_function $t_i32__void write_char
+    define_function $t_i32__void exit_program
+    define_function $t_i32__void runtime_error
+    define_function $t_void__void handle_cli_input
+    define_function $t_void__void handle_cli_output
+    define_function $t_i32__i32 read_memory
+    define_function $t_i32_i32__void lexer_error
+    define_function $t_i32__i32 isWhiteSpace
+    define_function $t_i32__i32 skipWhiteSpace
+    define_function $t_i32__i32 isIndexDegit
+    define_function $t_i32__i32 isAlphabetic
+    define_function $t_i32__i32 isIdentifierStart
+    define_function $t_i32__i32 isIdentifierPart
+    define_function $t_i32__i32 isOperator
+    define_function $t_i32_i32__i32 getEndOfCapture
+    define_function $t_i32__i32 getEndOfWord
+    define_function $t_i32__i32 skipLine
+    define_function $t_i32__i32 isComment
+    define_function $t_i32__i32 skipBlockComment
+    define_function $t_i32_i32_i32_i32__i32 equals2
+    define_function $t_i32_i32_i32_i32_i32__i32 equals3
+    define_function $t_i32_i32_i32_i32_i32_i32__i32 equals4
+    define_function $t_i32_i32_i32_i32_i32_i32_i32__i32 equals5
+    define_function $t_i32_i32_i32_i32_i32_i32_i32_i32__i32 equals6
+    define_function $t_i32_i32_i32_i32_i32_i32_i32_i32_i32__i32 equals7
+    define_function $t_i32_i32_i32_i32_i32_i32_i32_i32_i32_i32__i32 equals8
+    define_function $t_i32_i32_i32_i32_i32_i32_i32_i32_i32_i32_i32__i32 equals9
+    define_function $t_i32_i32_i32_i32_i32_i32_i32_i32_i32_i32_i32_i32__i32 equals10
+    define_function $t_i32__void update_lexer_stack_pointer
+    define_function $t_i32__void increment_lexer_stack_pointer
+    define_function $t_i32__void write_to_lexer_stack
+    define_function $t_i32__i32 read_lexer_stack_i32
+    define_function $t_i32_i32__void write_lexer_stack_i32
+    define_function $t_i32_i32_i32__void write_token
+    define_function $t_i32_i32__i32 isKeyword
+    define_function $t_i32_i32__i32 isType
+    define_function $t_i32__i32 getDoubleOperator
+    define_function $t_i32__i32 getOperator
+    define_function $t_i32_i32__i32 isValidIdentifier
+    define_function $t_i32__i32 isNumberStart
+    define_function $t_i32__i32 captureNumber
+    define_function $t_i32_i32__i32 isNumber
+    define_function $t_i32__i32 isHexDigit
+    define_function $t_i32_i32_i32__i32 validateLiteral
+    define_function $t_i32_i32__i32 getTypeId
+    define_function $t_void__void lex
+    define_function $t_void__void parse
+    define_function $t_void__void compile
+    define_function $t_void__void main
+    define_function $t_i32__i32 strlen
+    define_function $t_i32_i32_i32__void write_all
+    define_function $t_i32_i32__i32 open_file
+    define_function $t_void__void check_same_file
+    define_function $t_void__void start
+SECTION_END
+
+SECTION SECTION_MEMORY
+    define_memory 0 1 data ; memory 0: WASI, strings, globals, and I/O staging
+    define_memory 0 16 source ; source input
+    define_memory 0 16 lexer ; lexer buffer
+    define_memory 0 16 parser ; parser buffer
+    define_memory 0 16 symbols ; to hold variables and symbols
+    define_memory 0 16 output ; output of the program
+SECTION_END
+
+SECTION SECTION_EXPORT
+    define_export memory MEMORY_KIND $m_data
+    define_export _start FUNCTION_KIND $f_start
+SECTION_END
+
+SECTION SECTION_CODE
+
+    define_code i32 value ; print_i32()
+        define_locals
+            i32 negative
+            i32 pointer
+            i32 end
+
+        local.get $value
+        i32.const sleb 0
+        i32.lt_s
+        local.set $negative
+        local.get $negative
+        if NO_RETURN
+            i32.const sleb 0
+            local.get $value
+            i32.sub
+            local.set $value
+        end
+        i32.const $PRINT_BUFFER
+        i32.const sleb 16
+        i32.add
+        local.tee $end
+        local.set $pointer
+        loop NO_RETURN @decimal_digits
+            local.get $pointer
+            i32.const sleb 1
+            i32.sub
+            local.tee $pointer
+            local.get $value
+            i32.const sleb 10
+            i32.rem_u
+            i32.const sleb 48
+            i32.add
+            i32.store8 uleb 0 uleb 0
+            local.get $value
+            i32.const sleb 10
+            i32.div_u
+            local.tee $value
+            br_if ^decimal_digits
+        end
+        local.get $negative
+        if NO_RETURN
+            local.get $pointer
+            i32.const sleb 1
+            i32.sub
+            local.tee $pointer
+            i32.const sleb 45
+            i32.store8 uleb 0 uleb 0
+        end
+        i32.const sleb 2
+        local.get $pointer
+        local.get $end
+        local.get $pointer
+        i32.sub
+        call $f_write_all
+    code_end
+
+    define_code i32 value ; print_char()
+        define_locals none
+
+        i32.const $PRINT_BUFFER
+        local.get $value
+        i32.store8 uleb 0 uleb 0
+        i32.const sleb 2
+        i32.const $PRINT_BUFFER
+        i32.const sleb 1
+        call $f_write_all
+    code_end
+
+    define_code i32 pointer ; print_string()
+        define_locals none
+
+        i32.const sleb 2
+        local.get $pointer
+        local.get $pointer
+        call $f_strlen
+        call $f_write_all
+    code_end
+
+    define_code i32 value ; write_char()
+        define_locals
+            i32 length
+
+        i32.const $g_OUTPUT_LENGTH
+        i32.load uleb 2 uleb 0
+        local.tee $length
+        i32.const $OUTPUT_LIMIT
+        i32.ge_u
+        if NO_RETURN
+            i32.const $s_output_limit
+            call $f_runtime_error
+        end
+        local.get $length
+        local.get $value
+        i32.store8 uleb 64 $m_output uleb 0
+        i32.const $g_OUTPUT_LENGTH
+        local.get $length
+        i32.const sleb 1
+        i32.add
+        i32.store uleb 2 uleb 0
+    code_end
+
+    define_code i32 status ; exit_program()
+        define_locals none
+
+        local.get $status
+        call $f_wasi_snapshot_preview1_proc_exit
+        hex 00 ; unreachable: proc_exit never returns.
+    code_end
+
+    define_code i32 message ; runtime_error()
+        define_locals none
+
+        i32.const $s_compiler_colon
+        call $f_print_string
+        local.get $message
+        call $f_print_string
+        i32.const sleb 10
+        call $f_print_char
+        i32.const sleb 1
+        call $f_exit_program
+    code_end
+
+    define_code none ; handle_cli_input()
+        define_locals
+            i32 fd
+            i32 status
+            i32 source_length
+            i32 read_index
+            i32 write_index
+            i32 character
+            i32 chunk
+            i32 bytes_read
+            i32 byte_index
+
+        i32.const $g_ARGC
+        i32.const $g_ARG_BYTES
+        call $f_wasi_snapshot_preview1_args_sizes_get
+        if NO_RETURN
+            i32.const $s_cli_arguments
+            call $f_runtime_error
+        end
+        i32.const $g_ARGC
+        i32.load uleb 2 uleb 0
+        i32.const sleb 3
+        i32.ne
+        if NO_RETURN
+            i32.const $s_cli_arguments
+            call $f_runtime_error
+        end
+        i32.const $g_ARG_BYTES
+        i32.load uleb 2 uleb 0
+        i32.const sleb 32768
+        i32.gt_u
+        if NO_RETURN
+            i32.const $s_args_capacity
+            call $f_runtime_error
+        end
+        i32.const $ARG_POINTERS
+        i32.const $ARG_BUFFER
+        call $f_wasi_snapshot_preview1_args_get
+        if NO_RETURN
+            i32.const $s_cli_arguments
+            call $f_runtime_error
+        end
+        i32.const $g_INPUT_NAME
+        i32.const $ARG_POINTERS
+        i32.load uleb 2 uleb 4
+        i32.store uleb 2 uleb 0
+        i32.const $g_OUTPUT_PATH
+        i32.const $ARG_POINTERS
+        i32.load uleb 2 uleb 8
+        i32.store uleb 2 uleb 0
+
+        ; Discover the working-directory preopen; do not assume its descriptor.
+        ; This CLI accepts paths relative to a guest directory named . or /.
+        i32.const sleb 3
+        local.set $fd
+        block NO_RETURN @preopens_done
+            loop NO_RETURN @preopens_loop
+                local.get $fd
+                i32.const $PRESTAT
+                call $f_wasi_snapshot_preview1_fd_prestat_get
+                local.tee $status
+                i32.const sleb 8
+                i32.eq
+                if NO_RETURN
+                    i32.const $s_directory
+                    call $f_runtime_error
+                end
+                local.get $status
+                i32.eqz
+                if NO_RETURN
+                    i32.const $PRESTAT
+                    i32.load8_u uleb 0 uleb 0
+                    i32.eqz
+                    i32.const $PRESTAT
+                    i32.load uleb 2 uleb 4
+                    i32.const sleb 1
+                    i32.eq
+                    i32.and
+                    if NO_RETURN
+                        local.get $fd
+                        i32.const $PREOPEN_NAME
+                        i32.const sleb 1
+                        call $f_wasi_snapshot_preview1_fd_prestat_dir_name
+                        if NO_RETURN
+                            i32.const $s_directory
+                            call $f_runtime_error
+                        end
+                        i32.const $PREOPEN_NAME
+                        i32.load8_u uleb 0 uleb 0
+                        local.tee $character
+                        i32.const sleb 46
+                        i32.eq
+                        local.get $character
+                        i32.const sleb 47
+                        i32.eq
+                        i32.or
+                        br_if ^preopens_done
+                    end
+                end
+                local.get $fd
+                i32.const sleb 1
+                i32.add
+                local.set $fd
+                br ^preopens_loop
+            end
+        end
+        i32.const $g_DIRECTORY_FD
+        local.get $fd
+        i32.store uleb 2 uleb 0
+
+        ; Open input without modifying it; save identity for same-file checks.
+        i32.const $g_INPUT_NAME
+        i32.load uleb 2 uleb 0
+        i32.const sleb 0
+        call $f_open_file
+        local.set $fd
+        local.get $fd
+        i32.const $INPUT_STAT
+        call $f_wasi_snapshot_preview1_fd_filestat_get
+        if NO_RETURN
+            i32.const $s_input_file
+            call $f_runtime_error
+        end
+        i32.const $INPUT_STAT
+        i32.load8_u uleb 0 uleb 16
+        i32.const sleb 4 ; regular file
+        i32.ne
+        if NO_RETURN
+            i32.const $s_input_file
+            call $f_runtime_error
+        end
+        ; Follow output symlinks when checking whether it aliases the input.
+        i32.const $g_DIRECTORY_FD
+        i32.load uleb 2 uleb 0
+        i32.const sleb 1
+        i32.const $g_OUTPUT_PATH
+        i32.load uleb 2 uleb 0
+        i32.const $g_OUTPUT_PATH
+        i32.load uleb 2 uleb 0
+        call $f_strlen
+        i32.const $OUTPUT_STAT
+        call $f_wasi_snapshot_preview1_path_filestat_get
+        i32.eqz
+        if NO_RETURN
+            call $f_check_same_file
+        end
+
+        ; Read through memory 0, then copy each chunk into source memory.
+        ; At capacity, read one extra byte to distinguish EOF from overflow.
+        block NO_RETURN @read_done
+            loop NO_RETURN @read_loop
+                i32.const $INPUT_LIMIT
+                local.get $source_length
+                i32.sub
+                local.tee $chunk
+                i32.const $IO_BUFFER_LENGTH
+                i32.gt_u
+                if NO_RETURN
+                    i32.const $IO_BUFFER_LENGTH
+                    local.set $chunk
+                end
+                local.get $chunk
+                i32.eqz
+                if NO_RETURN
+                    i32.const sleb 1
+                    local.set $chunk
+                end
+                i32.const $IOV
+                i32.const $IO_BUFFER
+                i32.store uleb 2 uleb 0
+                i32.const $IOV
+                local.get $chunk
+                i32.store uleb 2 uleb 4
+                local.get $fd
+                i32.const $IOV
+                i32.const sleb 1
+                i32.const $g_IO_COUNT
+                call $f_wasi_snapshot_preview1_fd_read
+                if NO_RETURN
+                    i32.const $s_io_error
+                    call $f_runtime_error
+                end
+                i32.const $g_IO_COUNT
+                i32.load uleb 2 uleb 0
+                local.tee $bytes_read
+                i32.eqz
+                br_if ^read_done
+                local.get $bytes_read
+                local.get $chunk
+                i32.gt_u
+                if NO_RETURN
+                    i32.const $s_io_error
+                    call $f_runtime_error
+                end
+                local.get $source_length
+                local.get $bytes_read
+                i32.add
+                i32.const $INPUT_LIMIT
+                i32.gt_u
+                if NO_RETURN
+                    i32.const $s_input_limit
+                    call $f_runtime_error
+                end
+                i32.const sleb 0
+                local.set $byte_index
+                loop NO_RETURN @copy_input
+                    local.get $source_length
+                    local.get $byte_index
+                    i32.add
+                    i32.const $IO_BUFFER
+                    local.get $byte_index
+                    i32.add
+                    i32.load8_u uleb 0 uleb 0
+                    i32.store8 uleb 64 $m_source uleb 0
+                    local.get $byte_index
+                    i32.const sleb 1
+                    i32.add
+                    local.tee $byte_index
+                    local.get $bytes_read
+                    i32.lt_u
+                    br_if ^copy_input
+                end
+                local.get $source_length
+                local.get $bytes_read
+                i32.add
+                local.set $source_length
+                br ^read_loop
+            end
+        end
+        local.get $fd
+        call $f_wasi_snapshot_preview1_fd_close
+        if NO_RETURN
+            i32.const $s_io_error
+            call $f_runtime_error
+        end
+
+        ; Validate all source bytes before normalization.
+        block NO_RETURN @validate_done
+            loop NO_RETURN @validate_loop
+                local.get $read_index
+                local.get $source_length
+                i32.ge_u
+                br_if ^validate_done
+                local.get $read_index
+                i32.load8_u uleb 64 $m_source uleb 0
+                local.tee $character
+                i32.const sleb 127
+                i32.gt_u
+                if NO_RETURN
+                    i32.const $s_non_ascii_source
+                    call $f_runtime_error
+                end
+                local.get $character
+                i32.eqz
+                if NO_RETURN
+                    i32.const $s_nul_source
+                    call $f_runtime_error
+                end
+                local.get $read_index
+                i32.const sleb 1
+                i32.add
+                local.set $read_index
+                br ^validate_loop
+            end
+        end
+
+        ; Normalize CRLF and lone CR in place. write_index never exceeds read_index.
+        i32.const sleb 0
+        local.set $read_index
+        block NO_RETURN @normalize_done
+            loop NO_RETURN @normalize_loop
+                local.get $read_index
+                local.get $source_length
+                i32.ge_u
+                br_if ^normalize_done
+                local.get $read_index
+                i32.load8_u uleb 64 $m_source uleb 0
+                local.set $character
+                local.get $read_index
+                i32.const sleb 1
+                i32.add
+                local.set $read_index
+                local.get $character
+                i32.const sleb 13
+                i32.eq
+                if NO_RETURN
+                    i32.const sleb 10
+                    local.set $character
+                    local.get $read_index
+                    local.get $source_length
+                    i32.lt_u
+                    if NO_RETURN
+                        local.get $read_index
+                        i32.load8_u uleb 64 $m_source uleb 0
+                        i32.const sleb 10
+                        i32.eq
+                        if NO_RETURN
+                            local.get $read_index
+                            i32.const sleb 1
+                            i32.add
+                            local.set $read_index
+                        end
+                    end
+                end
+                local.get $write_index
+                local.get $character
+                i32.store8 uleb 64 $m_source uleb 0
+                local.get $write_index
+                i32.const sleb 1
+                i32.add
+                local.set $write_index
+                br ^normalize_loop
+            end
+        end
+        ; The compiler tracks the exact normalized length; no added newline.
+        i32.const $g_stack_length
+        local.get $write_index
+        i32.store uleb 2 uleb 0
+        i32.const $g_OUTPUT_LENGTH
+        i32.const sleb 0
+        i32.store uleb 2 uleb 0
+    code_end
+
+    define_code none ; handle_cli_output()
+        define_locals
+            i32 fd
+            i32 offset
+            i32 remaining
+            i32 chunk
+            i32 byte_index
+
+        i32.const $g_OUTPUT_LENGTH
+        i32.load uleb 2 uleb 0
+        i32.const $OUTPUT_LIMIT
+        i32.gt_u
+        if NO_RETURN
+            i32.const $s_output_limit
+            call $f_runtime_error
+        end
+        i32.const $g_OUTPUT_PATH
+        i32.load uleb 2 uleb 0
+        i32.const sleb 1
+        call $f_open_file
+        local.set $fd
+        local.get $fd
+        i32.const $OUTPUT_STAT
+        call $f_wasi_snapshot_preview1_fd_filestat_get
+        if NO_RETURN
+            i32.const $s_output_file
+            call $f_runtime_error
+        end
+        i32.const $OUTPUT_STAT
+        i32.load8_u uleb 0 uleb 16
+        i32.const sleb 4
+        i32.ne
+        if NO_RETURN
+            i32.const $s_output_file
+            call $f_runtime_error
+        end
+        ; Recheck the actual opened file before truncating (also catches aliases).
+        call $f_check_same_file
+        local.get $fd
+        i64.const sleb 0
+        call $f_wasi_snapshot_preview1_fd_filestat_set_size
+        if NO_RETURN
+            i32.const $s_output_file
+            call $f_runtime_error
+        end
+        i32.const $g_OUTPUT_LENGTH
+        i32.load uleb 2 uleb 0
+        local.set $remaining
+        block NO_RETURN @output_done
+            loop NO_RETURN @output_loop
+                local.get $remaining
+                i32.eqz
+                br_if ^output_done
+                local.get $remaining
+                local.set $chunk
+                local.get $chunk
+                i32.const $IO_BUFFER_LENGTH
+                i32.gt_u
+                if NO_RETURN
+                    i32.const $IO_BUFFER_LENGTH
+                    local.set $chunk
+                end
+                i32.const sleb 0
+                local.set $byte_index
+                loop NO_RETURN @copy_output
+                    i32.const $IO_BUFFER
+                    local.get $byte_index
+                    i32.add
+                    local.get $offset
+                    local.get $byte_index
+                    i32.add
+                    i32.load8_u uleb 64 $m_output uleb 0
+                    i32.store8 uleb 0 uleb 0
+                    local.get $byte_index
+                    i32.const sleb 1
+                    i32.add
+                    local.tee $byte_index
+                    local.get $chunk
+                    i32.lt_u
+                    br_if ^copy_output
+                end
+                local.get $fd
+                i32.const $IO_BUFFER
+                local.get $chunk
+                call $f_write_all
+                local.get $offset
+                local.get $chunk
+                i32.add
+                local.set $offset
+                local.get $remaining
+                local.get $chunk
+                i32.sub
+                local.set $remaining
+                br ^output_loop
+            end
+        end
+        local.get $fd
+        call $f_wasi_snapshot_preview1_fd_close
+        if NO_RETURN
+            i32.const $s_io_error
+            call $f_runtime_error
+        end
+    code_end
+
+    define_code i32 address ; read_memory
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 message i32 index ; lexer_error
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isWhiteSpace
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; skipWhiteSpace
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isIndexDegit
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isAlphabetic
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isIdentifierStart
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isIdentifierPart
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isOperator
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 capture ; getEndOfCapture
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; getEndOfWord
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; skipLine
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isComment
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; skipBlockComment
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 ; equals2
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 ; equals3
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 ; equals4
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 ; equals5
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 ; equals6
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 ; equals7
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 i32 c8 ; equals8
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 i32 c8 i32 c9 ; equals9
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 i32 c8 i32 c9 i32 c10 ; equals10
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 value ; update_lexer_stack_pointer
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 increment ; increment_lexer_stack_pointer
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 value ; write_to_lexer_stack
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 address ; read_lexer_stack_i32
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 address i32 value ; write_lexer_stack_i32
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 type_id i32 length i32 start ; write_token
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length ; isKeyword
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length ; isType
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; getDoubleOperator
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; getOperator
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length ; isValidIdentifier
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isNumberStart
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; captureNumber
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length ; isNumber
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index ; isHexDigit
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 start i32 end i32 capture ; validateLiteral
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code i32 index i32 length ; getTypeId
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code none ; lex
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code none ; parse
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code none ; compile
+        define_locals none
+        hex 00 ; TODO: not implemented
+    code_end
+
+    define_code none ; main
+        define_locals none
+        ; TODO: connect lex, parse, and compile when those stages are implemented.
+        ; Do not create/truncate output while this is only a CLI scaffold.
+        i32.const $s_not_implemented
+        call $f_runtime_error
+    code_end
+
+
+    define_code i32 pointer ; strlen()
+        define_locals
+            i32 end
+
+        local.get $pointer
+        local.set $end
+        block NO_RETURN @string_done
+            loop NO_RETURN @string_scan
+                local.get $end
+                i32.load8_u uleb 0 uleb 0
+                i32.eqz
+                br_if ^string_done
+                local.get $end
+                i32.const sleb 1
+                i32.add
+                local.set $end
+                br ^string_scan
+            end
+        end
+        local.get $end
+        local.get $pointer
+        i32.sub
+    code_end
+
+    define_code i32 fd i32 pointer i32 length ; write_all()
+        define_locals
+            i32 written
+
+        block NO_RETURN @write_done
+            loop NO_RETURN @write_loop
+                local.get $length
+                i32.eqz
+                br_if ^write_done
+                i32.const $IOV
+                local.get $pointer
+                i32.store uleb 2 uleb 0
+                i32.const $IOV
+                local.get $length
+                i32.store uleb 2 uleb 4
+                local.get $fd
+                i32.const $IOV
+                i32.const sleb 1
+                i32.const $g_IO_COUNT
+                call $f_wasi_snapshot_preview1_fd_write
+                if NO_RETURN
+                    ; Avoid recursively diagnosing a failing stderr.
+                    i32.const sleb 1
+                    call $f_exit_program
+                end
+                i32.const $g_IO_COUNT
+                i32.load uleb 2 uleb 0
+                local.tee $written
+                i32.eqz
+                local.get $written
+                local.get $length
+                i32.gt_u
+                i32.or
+                if NO_RETURN
+                    i32.const sleb 1
+                    call $f_exit_program
+                end
+                local.get $pointer
+                local.get $written
+                i32.add
+                local.set $pointer
+                local.get $length
+                local.get $written
+                i32.sub
+                local.set $length
+                br ^write_loop
+            end
+        end
+    code_end
+
+    define_code i32 path_pointer i32 writing ; open_file()
+        define_locals
+            i32 status
+
+        ; path_open(dirfd, follow_symlinks, path, length, oflags,
+        ;           rights_base, rights_inheriting, fdflags, result_pointer)
+        i32.const $g_DIRECTORY_FD
+        i32.load uleb 2 uleb 0
+        i32.const sleb 1
+        local.get $path_pointer
+        local.get $path_pointer
+        call $f_strlen
+        local.get $writing ; 0=existing input, 1=create output (no truncation yet)
+        local.get $writing
+        if hex 7E
+            ; FD_WRITE | FD_FILESTAT_GET | FD_FILESTAT_SET_SIZE
+            i64.const sleb 6291520
+        else
+            ; FD_READ | FD_FILESTAT_GET
+            i64.const sleb 2097154
+        end
+        i64.const sleb 0
+        i32.const sleb 0
+        i32.const $g_OPENED_FD
+        call $f_wasi_snapshot_preview1_path_open
+        local.tee $status
+        if NO_RETURN
+            local.get $writing
+            if NO_RETURN
+                local.get $status
+                i32.const sleb 44 ; NOENT: missing parent directory
+                i32.eq
+                local.get $status
+                i32.const sleb 54 ; NOTDIR: a path component is not a directory
+                i32.eq
+                i32.or
+                if NO_RETURN
+                    i32.const $s_output_directory
+                    call $f_runtime_error
+                end
+                i32.const $s_output_file
+                call $f_runtime_error
+            else
+                i32.const $s_input_file
+                call $f_runtime_error
+            end
+        end
+        i32.const $g_OPENED_FD
+        i32.load uleb 2 uleb 0
+    code_end
+
+    define_code none ; check_same_file()
+        define_locals none
+
+        i32.const $INPUT_STAT
+        i64.load uleb 3 uleb 0
+        i32.const $OUTPUT_STAT
+        i64.load uleb 3 uleb 0
+        i64.eq
+        i32.const $INPUT_STAT
+        i64.load uleb 3 uleb 8
+        i32.const $OUTPUT_STAT
+        i64.load uleb 3 uleb 8
+        i64.eq
+        i32.and
+        if NO_RETURN
+            i32.const $s_same_input_output
+            call $f_runtime_error
+        end
+    code_end
+
+    define_code none ; start()
+        define_locals none
+
+        call $f_handle_cli_input
+        call $f_main
+        call $f_handle_cli_output
+    code_end
+
+SECTION_END
+
+SECTION SECTION_DATA
+    ; Actual string storage in data memory (memory 0).
+    define_data active $s_output_limit STRING_NT "Generated WAL exceeds the output buffer capacity"
+    define_data active $s_cli_arguments STRING_NT "Expected two arguments: input.cweb output.wal"
+    define_data active $s_input_file STRING_NT "Input file does not exist or is not a regular file"
+    define_data active $s_same_input_output STRING_NT "Input and output must be different files"
+    define_data active $s_input_limit STRING_NT "Source exceeds the input region capacity"
+    define_data active $s_non_ascii_source STRING_NT "Source must contain only ASCII bytes"
+    define_data active $s_nul_source STRING_NT "Source must not contain embedded NUL bytes"
+    define_data active $s_output_directory STRING_NT "Output directory does not exist"
+    define_data active $s_output_file STRING_NT "Output path is not a regular file"
+    define_data active $s_memory_out_of_bounds STRING_NT "Memory out of bounds"
+    define_data active $s_lexer_stack_limit STRING_NT "Lexer stack limit exceeded"
+    define_data active $s_invalid_token STRING_NT "Invalid token"
+    define_data active $s_invalid_number STRING_NT "Invalid numeric literal"
+    define_data active $s_invalid_character STRING_NT "Invalid character literal"
+    define_data active $s_invalid_escape STRING_NT "Invalid escape sequence"
+    define_data active $s_unterminated_literal STRING_NT "Unterminated literal"
+    define_data active $s_unterminated_comment STRING_NT "Unterminated block comment"
+    define_data active $s_token_length_limit STRING_NT "Token length exceeds 255 bytes"
+    define_data active $s_assembler_colon STRING_NT "Assembler: "
+    define_data active $s_compiler_colon STRING_NT "Compiler: "
+    define_data active $s_at_line STRING_NT " at line "
+    define_data active $s_comma_column STRING_NT ", column "
+    define_data active $s_directory STRING_NT "Expose a working directory with --dir . (guest name . or /)"
+    define_data active $s_args_capacity STRING_NT "Command-line argument storage exceeds 32768 bytes"
+    define_data active $s_io_error STRING_NT "File input/output operation failed"
+    define_data active $s_not_implemented STRING_NT "Compiler stages are not implemented yet"
+
+    define_data active $g_other_builtin_type DATA 4 uleb 1 uleb 0 uleb 0 uleb 0
+SECTION_END

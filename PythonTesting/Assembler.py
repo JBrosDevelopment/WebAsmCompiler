@@ -49,6 +49,8 @@ LOCAL_VARIABLE_COUNT: int = 0 # global
 FUNCTION_SYMBOL_NAMES_START: int = 0 # global
 FUNCTION_SYMBOL_VALUES_START: int = 0 # global
 FUNCTION_SYMBOL_ID_START: int = 0 # global
+PARSED_VALUE: int = 0 # global
+STRING_LENGTH: int = 0 # global; includes the optional NUL byte
 
 # All named things use the same two flat stacks. 
 # Names are stored as ID, KIND, STR_LENGTH, STRING_BYTES.
@@ -111,9 +113,11 @@ s_define_import_end = "`. Valid syntax is 'define_import <module> <name> FUNCTIO
 s_define_function_end = "`. Valid syntax is 'define_function <type_index> <name>'\n\0"
 s_define_export_end = "`. Valid syntax is 'define_export FUNCTION_KIND <function_index> <name>'\n\0"
 s_define_memory_end = "`. Valid syntax is 'define_memory <flags> <min> [<max>] <name>'. Flags: 0 = minimum only, 1 = minimum and maximum; sizes are in 64 KiB pages, with 0 <= min <= max <= 65536.\n\0"
-s_define_data_end = "`. Valid syntax is 'define_data <active/passive> <destination_address> <STRING/STRING_NT> \"<text>\"' or 'define_data <active/passive> <destination_address> DATA <length> <bytes>\n\0"
+s_define_data_end = "`. Syntax: define_data active <offset> STRING/STRING_NT \"text\" or DATA <length> <bytes>; passive omits the offset.\n\0"
 s_define_code_end = "`. Valid syntax is 'define_code <parameter1_type> <parameter1_name> <parameters...>' or 'define_code none' AND expected next keyword to be 'define_locals'\n\0"
 s_define_locals_end = "`. Valid syntax is 'define_locals <local1_type> <local1_name> <locals...>' or 'define_locals none'\n\0"
+s_define_strings_end = "`. Syntax: define_strings <address> <name> <STRING/STRING_NT> <quoted text> ... end.\n\0"
+s_define_globals_end = "`. Syntax: define_globals <address> <i32/i64/f32/f64> <name> ... end (outside a function).\n\0"
 
 # runtime error strings
 s_output_limit = "Generated binary exceeds the output buffer capacity\0"
@@ -281,6 +285,8 @@ def writeSection(writing_function: int, type: int, length: int, start: int) -> N
     if writing_function == 0:
         write_char(type)
         remaining_count = count
+        if count == 0 and type != 0:
+            length += 1 # Empty vector sections still encode their zero count.
         while remaining_count > 0:
             length += 1
             remaining_count >>= 7
@@ -288,7 +294,7 @@ def writeSection(writing_function: int, type: int, length: int, start: int) -> N
     # write length and count as ULEB128
     length_byte = 0
 
-    while length > 0:
+    while True:
         length_byte = length & 0x7F
 
         if length >= 128:
@@ -299,10 +305,14 @@ def writeSection(writing_function: int, type: int, length: int, start: int) -> N
         else:
             write_char(length_byte)
         length = length >> 7
+        if length == 0:
+            break
 
     count_byte = 0
+    if count == 0 and writing_function == 0 and type != 0:
+        write_char(0)
 
-    while count > 0 and writing_function == 0: # if COUNT == 0, don't write, so count > 0 is fine
+    while count > 0 and writing_function == 0: # The zero count was handled above.
         count_byte = count & 0x7F
 
         if count >= 128:
@@ -476,7 +486,7 @@ def error(index, value):
         print_string(s_define_memory_end)
     if value == 0x10:
         print_string(s_idsuw_start)
-        while not isWhiteSpace(index_pointer):
+        while memory[index_pointer] != 0 and not isWhiteSpace(index_pointer):
             print_char(memory[index_pointer])
             index_pointer += 1
         print_string(s_define_data_end)
@@ -492,7 +502,13 @@ def error(index, value):
             print_char(memory[index_pointer])
             index_pointer += 1
         print_string(s_define_locals_end)
-    if value > 0x12 or value < 0x01:
+    if value == 0x13 or value == 0x14:
+        print_string(s_idsuw_start)
+        while memory[index_pointer] != 0 and not isWhiteSpace(index_pointer):
+            print_char(memory[index_pointer])
+            index_pointer += 1
+        print_string(s_define_strings_end if value == 0x13 else s_define_globals_end)
+    if value > 0x14 or value < 0x01:
         print_i32(value)
         print_string(s_ecind_end)
 
@@ -527,14 +543,14 @@ def error(index, value):
     start_of_line = index_pointer
     
     print_char(ord('\n'))
-    while memory[index_pointer] != ord('\n'):
+    while memory[index_pointer] != 0 and memory[index_pointer] != ord('\n'):
         print_char(memory[index_pointer])
         index_pointer += 1
     print_char(ord('\n'))
     while start_of_line < index:
         print_char(ord(' '))
         start_of_line += 1
-    while not isWhiteSpace(start_of_line):
+    while memory[start_of_line] != 0 and not isWhiteSpace(start_of_line):
         print_char(ord('~'))
         start_of_line += 1
     print_char(ord('\n'))
@@ -1436,85 +1452,162 @@ def handle_defines_memory(index: int) -> int:
     COUNT += 1
     return index
 
+def skipWhiteSpaceAndComments(index: int) -> int: # allows define_globals and define_strings to have comments in between lines
+    index = skipWhiteSpace(index)
+    while isComment(index):
+        index = skipWhiteSpace(skipComment(index))
+    return index
+
+def read_unsigned(index: int, error_code: int) -> int:
+    global PARSED_VALUE
+    index = skipWhiteSpaceAndComments(index)
+    end = index
+    while memory[end] != 0 and not isWhiteSpace(end):
+        end += 1
+    if memory[index] == ord('$'):
+        start = index + 1
+        pointer = 0
+        while pointer < symbol_names_stack_index:
+            length = symbol_names[pointer + 2]
+            if (symbol_names[pointer + 1] == SYMBOL_VARIABLE and
+                    length == end - start and
+                    symbol_names[pointer + 3:pointer + 3 + length] == memory[start:end]):
+                value_pointer = 0
+                while value_pointer < symbol_values_stack_index:
+                    if symbol_values[value_pointer] == symbol_names[pointer]:
+                        PARSED_VALUE = symbol_values[value_pointer + 1]
+                        if PARSED_VALUE < 0 or PARSED_VALUE > 0xFFFFFFFF:
+                            error(index, error_code)
+                        return end
+                    value_pointer += 2
+            pointer += 3 + length
+        error(start, 0x03)
+    if index == end:
+        error(index, error_code)
+    value = 0
+    while index < end:
+        digit = memory[index] - ord('0')
+        if digit < 0 or digit > 9 or value > (0xFFFFFFFF - digit) // 10:
+            error(index, error_code)
+        value = value * 10 + digit
+        index += 1
+    PARSED_VALUE = value
+    return index
+
+def read_string(index: int, error_code: int, emit: int = 1) -> int:
+    global CURRENT_LINE, STRING_LENGTH
+    index = skipWhiteSpaceAndComments(index)
+    terminated = 0
+    if equals6(index, ord('S'), ord('T'), ord('R'), ord('I'), ord('N'), ord('G')):
+        index += 6
+    elif equals9(index, ord('S'), ord('T'), ord('R'), ord('I'), ord('N'), ord('G'), ord('_'), ord('N'), ord('T')):
+        terminated = 1
+        index += 9
+    else:
+        error(index, error_code)
+    index = skipWhiteSpaceAndComments(index)
+    if memory[index] != ord('"'):
+        error(index, error_code)
+    index += 1
+    end = index
+    while memory[end] != ord('"'):
+        if memory[end] == 0:
+            error(end, error_code)
+        if memory[end] == 10:
+            CURRENT_LINE += 1
+        end += 1
+    STRING_LENGTH = end - index + terminated
+    if emit:
+        writeByte(STRING_LENGTH)
+        while index < end:
+            writeSectionChar(memory[index])
+            index += 1
+        if terminated:
+            writeSectionChar(0)
+    return end + 1
+
+def add_address_symbol(start: int, end: int, prefix: int, address: int) -> None:
+    global symbol_names_stack_index
+    add_variable_properties_from_defines(end - start + 2)
+    symbol_names[symbol_names_stack_index] = prefix
+    symbol_names[symbol_names_stack_index + 1] = ord('_')
+    symbol_names_stack_index += 2
+    add_variable_properties_name_from_defines(end, start)
+    add_variable_value_from_defines(address)
+
+def handle_defines_strings(index: int) -> int:
+    # Define addresses only, in any section or function. define_data writes bytes.
+    index = read_unsigned(index + 14, 0x13)
+    address = PARSED_VALUE
+    while True:
+        index = skipWhiteSpaceAndComments(index)
+        if equals3(index, ord('e'), ord('n'), ord('d')):
+            return index + 3
+        start = index
+        while memory[index] != 0 and not isWhiteSpace(index):
+            index += 1
+        if start == index:
+            error(index, 0x13)
+        add_address_symbol(start, index, ord('s'), address)
+
+        index = read_string(index, 0x13, 0)
+        if STRING_LENGTH > 0xFFFFFFFF - address:
+            error(index, 0x13)
+        address += STRING_LENGTH
+
+def handle_defines_globals(index: int) -> int:
+    # These are linear-memory addresses, not Wasm global indices. No bytes
+    # are emitted, and no alignment padding is inserted between entries.
+    if WRITING_TO_FUNCTION:
+        error(index, 0x14)
+    index = read_unsigned(index + 14, 0x14)
+    address = PARSED_VALUE
+    while True:
+        index = skipWhiteSpaceAndComments(index)
+        if equals3(index, ord('e'), ord('n'), ord('d')):
+            return index + 3
+        if equals3(index, ord('i'), ord('3'), ord('2')) or equals3(index, ord('f'), ord('3'), ord('2')):
+            size = 4
+        elif equals3(index, ord('i'), ord('6'), ord('4')) or equals3(index, ord('f'), ord('6'), ord('4')):
+            size = 8
+        else:
+            error(index, 0x14)
+        index = skipWhiteSpaceAndComments(index + 3)
+        start = index
+        while memory[index] != 0 and not isWhiteSpace(index):
+            index += 1
+        if start == index or equals3(start, ord('e'), ord('n'), ord('d')):
+            error(start, 0x14)
+        if size > 0xFFFFFFFF - address:
+            error(start, 0x14)
+        add_address_symbol(start, index, ord('g'), address)
+        address += size
+
 def handle_defines_data(index: int) -> int:
     global COUNT
-    # define_data active $destination STRING "Hello World!"
-    # define_data active $destination STRING_NT "Hello World!"
-    # define_data active $destination DATA 13 str Hello hex 20 str World! hex 00
-    # as WAL
-    # uleb 0 i32.const $destination end uleb 12 str Hello hex 20 World! hex 00
-    # as bytes
-    # 0x00 0x41 0x?? 0x0B 0x0B 0x48 0x65 0x6C 0x6C 0x6F 0x20 0x57 0x6F 0x72 0x6C 0x64 0x21 0x00
-
-    index = skipWhiteSpace(index + 11)
-
+    if CURRENT_SECTION != 11 or WRITING_TO_FUNCTION:
+        error(index, 0x10)
+    index = skipWhiteSpaceAndComments(index + 11)
     if equals6(index, ord('a'), ord('c'), ord('t'), ord('i'), ord('v'), ord('e')):
-        writeSectionChar(0x00)
-        index += 6
+        writeByte(0)
+        index = read_unsigned(index + 6, 0x10)
+        writeSectionChar(0x41)
+        offset = PARSED_VALUE
+        writeSignedByte(offset if offset < 0x80000000 else offset - 0x100000000)
+        writeSectionChar(0x0B)
     elif equals7(index, ord('p'), ord('a'), ord('s'), ord('s'), ord('i'), ord('v'), ord('e')):
-        writeSectionChar(0x01)
+        writeByte(1)
         index += 7
     else:
         error(index, 0x10)
-
-    index = skipWhiteSpace(index)
-
-    writeSectionChar(0x41)
-
-    if memory[index] == ord('$'):
-        index = getVariable(index + 1)
-    else:
-        index = writeFromUleb(index)
-
-    index = skipWhiteSpace(index)
-
-    writeSectionChar(0x0B)
-    null_terminated = 0
-
-    if equals6(index, ord('S'), ord('T'), ord('R'), ord('I'), ord('N'), ord('G')):
-        null_terminated = 0
-        index += 6
-    elif equals9(index, ord('S'), ord('T'), ord('R'), ord('I'), ord('N'), ord('G'), ord('_'), ord('N'), ord('T')):
-        null_terminated = 1
-        index += 9
-    elif equals4(index, ord('D'), ord('A'), ord('T'), ord('A')):
-        index += 4
-        index = skipWhiteSpace(index)
-        if memory[index] == ord('$'):
-            index = getVariable(index + 1)
-        else:
-            index = writeFromUleb(index)
-        COUNT += 1
-        return index # the data load is handled in parseWord and no need to handle it here 
-    else:
-        error(index, 0x10)
-
-    index = skipWhiteSpace(index)
-
-    if memory[index] != ord('"'):
-        error(index, 0x10)
-
-    index += 1
-
-    start = index
-    end = index
-    while memory[end] != ord('"') and memory[end] != 0:
-        end += 1
-        if end - start > 100:
-            print(index, memory[index])
+    index = skipWhiteSpaceAndComments(index)
+    if equals4(index, ord('D'), ord('A'), ord('T'), ord('A')):
+        index = read_unsigned(index + 4, 0x10)
+        if PARSED_VALUE > INPUT_LIMIT:
             error(index, 0x10)
-
-    writeSectionChar(end - start + (1 if null_terminated == 1 else 0))
-
-    while index < end:
-        writeSectionChar(memory[index])
-        index += 1
-    
-    index += 1 # skip the `"`
-
-    if null_terminated == 1:
-        writeSectionChar(0x00)
-
+        writeByte(PARSED_VALUE)
+    else:
+        index = read_string(index, 0x10)
     COUNT += 1
     return index
 
@@ -1552,6 +1645,9 @@ def handle_defines_code(index: int) -> int:
             index = skipWhiteSpace(index + 3)
         elif equals13(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('l'), ord('o'), ord('c'), ord('a'), ord('l'), ord('s')):
             return index
+        elif equals14(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('s'), ord('t'), ord('r'), ord('i'), ord('n'), ord('g'), ord('s')):
+            index = handle_defines_strings(index)
+            continue
         else:
             error(index, 0x11)
 
@@ -1641,6 +1737,7 @@ def handle_defines_locals(index: int) -> int:
 
 def add_variable_properties_from_defines(variable_name_length: int) -> None:
     global symbol_names_stack_index, symbol_names
+    check_symbol_capacity(variable_name_length)
     symbol_names[symbol_names_stack_index] = LAST_SYMBOL_ID
     symbol_names_stack_index += 1
 
@@ -2064,6 +2161,10 @@ def parseWord(index: int) -> int:
         return handle_defines_memory(index)
     if equals11(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('d'), ord('a'), ord('t'), ord('a')):
         return handle_defines_data(index)
+    if equals14(index, *map(ord, 'define_strings')):
+        return handle_defines_strings(index)
+    if equals14(index, *map(ord, 'define_globals')):
+        return handle_defines_globals(index)
     if equals11(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('c'), ord('o'), ord('d'), ord('e')):
         return handle_defines_code(index)
     if equals13(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('l'), ord('o'), ord('c'), ord('a'), ord('l'), ord('s')):

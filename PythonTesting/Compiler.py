@@ -14,6 +14,7 @@ output_buffer = [] # global output buffer
 
 stack_length = 0 # global
 
+# lexer { type_id: byte, length: byte, start: int }, taking up (1 + 1 + 4) = 6 bytes
 lexer_stack_pointer = 0 # global
 lexer_stack_length = 1024 * 1024 # global
 lexer_buffer = [0] * lexer_stack_length # global token buffer
@@ -54,6 +55,10 @@ s_invalid_escape = "Invalid escape sequence\0"
 s_unterminated_literal = "Unterminated literal\0"
 s_unterminated_comment = "Unterminated block comment\0"
 s_token_length_limit = "Token length exceeds 255 bytes\0"
+s_assembler_colon = "Assembler: \0"
+s_compiler_colon = "Compiler: \0"
+s_at_line = " at line \0"
+s_comma_column = ", column \0"
 
 other_builtin_type: int = 1 # global
 other_identifier: int = 2 # global
@@ -175,7 +180,7 @@ def exit_program(status):
     proc_exit(status)
 
 def runtime_error(message: str):
-    print_string("Assembler: ")
+    print_string(s_assembler_colon)
     print_string(message)
     print_char(10)
     exit_program(1)
@@ -276,11 +281,11 @@ def lexer_error(message: str, index: int) -> None:
         else:
             column += 1
         position += 1
-    print_string("Compiler: ")
+    print_string(s_compiler_colon)
     print_string(message)
-    print_string(" at line ")
+    print_string(s_at_line)
     print_i32(line)
-    print_string(", column ")
+    print_string(s_comma_column)
     print_i32(column)
     print_char(10)
     exit_program(1)
@@ -371,10 +376,6 @@ def skipBlockComment(index: int) -> int:
     lexer_error(s_unterminated_comment, start)
     return stack_length
 
-def equals1(index: int, length: int, c1: int) -> int:
-    if length != 1 or index < 0 or index + 1 > stack_length: return 0
-    return 1 if memory[index] == c1 else 0
-
 def equals2(index: int, length: int, c1: int, c2: int) -> int:
     if length != 2 or index < 0 or index + 2 > stack_length: return 0
     return 1 if memory[index] == c1 and memory[index + 1] == c2 else 0
@@ -410,30 +411,6 @@ def equals9(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int
 def equals10(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
     if length != 10 or index < 0 or index + 10 > stack_length: return 0
     return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 else 0
-
-def equals11(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int) -> int:
-    if length != 11 or index < 0 or index + 11 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 else 0
-
-def equals12(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int) -> int:
-    if length != 12 or index < 0 or index + 12 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 else 0
-
-def equals13(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int) -> int:
-    if length != 13 or index < 0 or index + 13 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 else 0
-
-def equals14(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int) -> int:
-    if length != 14 or index < 0 or index + 14 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 else 0
-
-def equals15(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int) -> int:
-    if length != 15 or index < 0 or index + 15 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 else 0
-
-def equals16(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int, c11: int, c12: int, c13: int, c14: int, c15: int, c16: int) -> int:
-    if length != 16 or index < 0 or index + 16 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 and memory[index + 10] == c11 and memory[index + 11] == c12 and memory[index + 12] == c13 and memory[index + 13] == c14 and memory[index + 14] == c15 and memory[index + 15] == c16 else 0
 
 # -----------------------------------------------------------------------------
 # Lexer
@@ -754,9 +731,11 @@ def lex():
 
 # -----------------------------------------------------------------------------
 # Parser
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------\
+
 def parse():
-    pass
+    index = 0
+
 
 # -----------------------------------------------------------------------------
 # Codegen helpers
