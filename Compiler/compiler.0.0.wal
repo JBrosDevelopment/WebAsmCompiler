@@ -1,5 +1,8 @@
 ; Compiler 0.0: CLI and runtime scaffold implemented so far
 
+#l_global 66
+#l_read 64
+
 define_globals 0 ; start globals at 0 in data memory
     i32 other_builtin_type ; = 1 
     i32 other_identifier ; = 2 
@@ -795,17 +798,179 @@ SECTION SECTION_CODE
 
     define_code i32 address ; read_memory
         define_locals none
-        hex 00 ; TODO: not implemented
+        
+        ; if address < 0 or address >= stack_length
+        local.get $address
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_memory_out_of_bounds)
+            i32.const $s_memory_out_of_bounds
+            i32.load $l_global $m_data uleb 0
+            call $f_runtime_error
+        end
+
+        ; return source_buffer[address]
+        i32.const $address
+        i32.load8_u $l_read $m_source uleb 0
+        return
     code_end
 
     define_code i32 message i32 index ; lexer_error
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals 
+            i32 line
+            i32 column
+            i32 position
+        
+        i32.const sleb 1
+        local.set $line
+
+        i32.const sleb 1
+        local.set $column
+
+        ; while position < index and position < stack_length
+        block NO_RETURN
+            loop NO_RETURN @continue_loop
+                ; if source_buffer[position] == 10     
+                i32.const $position
+                i32.load8_u $l_read $m_source uleb 0
+                i32.const sleb 10
+                i32.eq
+                if NO_RETURN
+                    ; line += 1
+                    i32.const 1
+                    local.get $line
+                    i32.add
+                    local.set $line
+
+                    ; column = 1
+                    i32.const sleb 1
+                    local.set $column
+                else
+                    ; column += 1
+                    i32.const 1
+                    local.get $column
+                    i32.add
+                    local.set $column
+                end
+
+                ; position += 1
+                i32.const 1
+                local.get $position
+                i32.add
+                local.set $position
+
+                ; position < index and position < stack_length: then continue
+                local.get $position
+                local.get $index
+                i32.lt_s
+                local.get $position
+                local.get $stack_length
+                i32.lt_s
+                i32.and
+                br_if ^continue
+            end
+        end
+        
+        ; print_string(s_compiler_colon)
+        i32.const $s_compiler_colon
+        i32.load $l_global $m_data uleb 0
+        call $f_print_string
+        
+        ; print_string(message)
+        local.get $message
+        call $f_print_string
+        
+        ; print_string(s_at_line)
+        i32.const $s_at_line
+        i32.load $l_global $m_data uleb 0
+        call $f_print_string
+
+        ; print_i32(line)
+        local.get $line
+        call $f_print_i32
+
+        ; print_string(s_comma_column)
+        i32.const $s_comma_column
+        i32.load $l_global $m_data uleb 0
+        call $print_string
+
+        ; print_i32(column)
+        local.get $column
+        call $f_print_i32
+
+        ; print_char(10)
+        i32.const sleb 10
+        call $f_print_char
+
+        ; exit_program(1)
+        i32.const sleb 1
+        call $exit_program
     code_end
 
     define_code i32 index ; isWhiteSpace
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals 
+            i32 char
+        ; if index < 0 or index >= stack_length
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; char = source_buffer[index]
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+
+        ; return 1 if char == ord(' ') 
+        ;          or char == ord('\n') 
+        ;          or char == ord('\t') 
+        ;          or char == ord('\r')
+        ;          or char == 11
+        ;          or char == 12 else 0
+
+        local.get $char
+        i32.const sleb 32 ; space ' '
+        i32.eq
+        local.get $char
+        i32.const sleb 10 ; newline '\n'
+        i32.eq
+        i32.or
+        local.get $char
+        i32.const sleb 9 ; tab '\t'
+        i32.eq
+        i32.or
+        local.get $char
+        i32.const sleb 13 ; carrige-return '\r'
+        i32.eq
+        i32.or
+        local.get $char
+        i32.const sleb 11 ;vertical tab
+        i32.eq
+        i32.or
+        local.get $char
+        i32.const sleb 12 ; ff
+        i32.eq
+        i32.or
+        if i32
+            i32.const sleb 1
+        else 
+            i32 const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; skipWhiteSpace

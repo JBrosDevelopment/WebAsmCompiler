@@ -9,7 +9,7 @@ from pathlib import Path
 INPUT_LIMIT = 4 * 1024 * 1024 # global
 OUTPUT_LIMIT = 4 * 1024 * 1024 # global
 
-memory = [] # global memory
+source_buffer = [] # global memory
 output_buffer = [] # global output buffer
 
 stack_length = 0 # global
@@ -59,74 +59,8 @@ s_assembler_colon = "Assembler: \0"
 s_compiler_colon = "Compiler: \0"
 s_at_line = " at line \0"
 s_comma_column = ", column \0"
-
-other_builtin_type: int = 1 # global
-other_identifier: int = 2 # global
-other_unsigned_integer: int = 3 # global
-other_signed_integer: int = 4 # global
-other_decimal: int = 5 # global
-other_string_literal: int = 6 # global
-other_character_literal: int = 7 # global
-res_export: int = 10 # global
-res_import: int = 11 # global
-res_if: int = 12 # global
-res_else: int = 13 # global
-res_while: int = 14 # global
-res_return: int = 15 # global
-res_break: int = 16 # global
-res_continue: int = 17 # global
-res_struct: int = 18 # global
-res_typedef: int = 19 # global
-op_add: int = 30 # `+` global
-op_sub: int = 31 # `-` global
-op_mul: int = 32 # `*` global
-op_div: int = 33 # `/` global
-op_mod: int = 34 # `%` global
-op_bitwise_and: int = 35 # `&` global
-op_bitwise_or: int = 36 # `|` global
-op_bitwise_xor: int = 37 # `^`  global
-op_shl: int = 38 # `<<` global
-op_shr: int = 39 # `>>` global
-op_eq: int = 40 # `==` global
-op_neq: int = 41 # `!=` global
-op_lt: int = 42 # `<` global
-op_gt: int = 43 # `>` global
-op_lte: int = 44 # `<=` global
-op_gte: int = 45 # `>=` global
-op_assign: int = 46 # `=` global
-op_add_assign: int = 47 # `+=` global
-op_sub_assign: int = 48 # `-=` global
-op_mul_assign: int = 49 # `*=` global
-op_div_assign: int = 50 # `/=` global
-op_mod_assign: int = 51 # `%=` global
-op_bitwise_and_assign: int = 52 # `&=` global
-op_bitwise_or_assign: int = 53 # `|=` global
-op_bitwise_xor_assign: int = 54 # `^=`  global
-op_logical_and: int = 55 # `&&` global
-op_logical_or: int = 56 # `||` global
-op_logical_not: int = 57 # `!` global
-op_bitwise_not: int = 58 # `~` global
-op_bitwise_not_assign: int = 59 # `~=` global
-op_increment: int = 60 # `++` global
-op_decrement: int = 61 # `--` global
-op_left_bracket: int = 62 # `[` global
-op_right_bracket: int = 63 # `]` global
-op_left_parenthesis: int = 64 # `(` global
-op_right_parenthesis: int = 65 # `)` global
-op_left_brace: int = 66 # `{` global
-op_right_brace: int = 67 # `}` global
-op_back_slash: int = 68 # `\` global
-op_semicolon: int = 69 # `;` global
-op_colon: int = 70 # `:` global
-op_single_quote: int = 71 # `'` global
-op_double_quote: int = 72 # `"` global
-op_comma: int = 73 # `,` global
-op_backtick: int = 74 # ` global
-op_question_mark: int = 75 # `?` global
-op_dot: int = 76 # `.` global
-op_at: int = 77 # `@` global
-op_hashtag: int = 78 # `#` global
-op_dollar: int = 79 # `$` global
+s_index_out_of_bounds = "Index Out of Bounds.\0"
+s_unexpected_token = "Unexpected token: \0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -186,7 +120,7 @@ def runtime_error(message: str):
     exit_program(1)
 
 def handle_cli_input():
-    global output_path, input_name, memory, stack_length
+    global output_path, input_name, source_buffer, stack_length
 
     if len(sys.argv) != 3:
         runtime_error(s_cli_arguments)
@@ -241,12 +175,12 @@ def handle_cli_input():
     source_length = write_index
 
     # Allocate destination memory with room for the optional newline and padding.
-    memory = [0] * source_length
+    source_buffer = [0] * source_length
 
     # Copy only the normalized source bytes.
     index = 0
     while index < source_length:
-        memory[index] = source[index]
+        source_buffer[index] = source[index]
         index += 1
     
     stack_length = index # set stack length for len(memory) calculation
@@ -263,11 +197,45 @@ def handle_cli_output():
         #fd_write(output_file, output_buffer, len(output_buffer), 0)
         fd_write(2, output_buffer, len(output_buffer), 0) # FOR TESTING PRINT OUTPUT TO STD.ERR INSTEAD OF TO FILE
 
-def read_memory(address: int) -> int:
-    if address < 0 or address >= stack_length:
-        runtime_error(s_memory_out_of_bounds)
-    return memory[address]
+def equals2(index: int, length: int, c1: int, c2: int) -> int:
+    if length != 2 or index < 0 or index + 2 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 else 0
 
+def equals3(index: int, length: int, c1: int, c2: int, c3: int) -> int:
+    if length != 3 or index < 0 or index + 3 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 else 0
+
+def equals4(index: int, length: int, c1: int, c2: int, c3: int, c4: int) -> int:
+    if length != 4 or index < 0 or index + 4 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 else 0
+
+def equals5(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int) -> int:
+    if length != 5 or index < 0 or index + 5 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 else 0
+
+def equals6(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int) -> int:
+    if length != 6 or index < 0 or index + 6 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 else 0
+
+def equals7(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int) -> int:
+    if length != 7 or index < 0 or index + 7 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 else 0
+
+def equals8(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int) -> int:
+    if length != 8 or index < 0 or index + 8 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 and source_buffer[index + 7] == c8 else 0
+
+def equals9(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int) -> int:
+    if length != 9 or index < 0 or index + 9 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 and source_buffer[index + 7] == c8 and source_buffer[index + 8] == c9 else 0
+
+def equals10(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
+    if length != 10 or index < 0 or index + 10 > stack_length: return 0
+    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 and source_buffer[index + 7] == c8 and source_buffer[index + 8] == c9 and source_buffer[index + 9] == c10 else 0
+
+# -----------------------------------------------------------------------------
+# Lexer
+# -----------------------------------------------------------------------------
 
 def lexer_error(message: str, index: int) -> None:
     # Compute source coordinates only when an error occurs.
@@ -275,7 +243,7 @@ def lexer_error(message: str, index: int) -> None:
     column = 1
     position = 0
     while position < index and position < stack_length:
-        if memory[position] == 10:
+        if source_buffer[position] == 10:
             line += 1
             column = 1
         else:
@@ -290,11 +258,10 @@ def lexer_error(message: str, index: int) -> None:
     print_char(10)
     exit_program(1)
 
-
 def isWhiteSpace(index: int) -> int:
     if index < 0 or index >= stack_length:
         return -1
-    char = memory[index]
+    char = source_buffer[index]
     return 1 if char == ord(' ') or char == ord('\n') or char == ord('\t') or char == ord('\r') or char == 11 or char == 12 else 0
 
 def skipWhiteSpace(index: int) -> int:
@@ -305,18 +272,18 @@ def skipWhiteSpace(index: int) -> int:
 def isIndexDegit(index: int) -> int:
     if index < 0 or index >= stack_length:
         return 0
-    return 1 if memory[index] >= ord('0') and memory[index] <= ord('9') else 0
+    return 1 if source_buffer[index] >= ord('0') and source_buffer[index] <= ord('9') else 0
 
 def isAlphabetic(index: int) -> int:
     if index < 0 or index >= stack_length:
         return 0
-    char = memory[index]
+    char = source_buffer[index]
     return 1 if (char >= ord('A') and char <= ord('Z')) or (char >= ord('a') and char <= ord('z')) else 0
 
 def isIdentifierStart(index: int) -> int:
     if index < 0 or index >= stack_length:
         return 0
-    return 1 if isAlphabetic(index) or memory[index] == ord('_') else 0
+    return 1 if isAlphabetic(index) or source_buffer[index] == ord('_') else 0
 
 def isIdentifierPart(index: int) -> int:
     return 1 if isIdentifierStart(index) or isIndexDegit(index) else 0
@@ -327,18 +294,18 @@ def isOperator(index: int) -> bool:
 
 def getEndOfCapture(index: int, capture: int) -> int:
     # Return the index of the closing quote, or -1 for an unterminated literal.
-    if index < 0 or index >= stack_length or memory[index] != capture:
+    if index < 0 or index >= stack_length or source_buffer[index] != capture:
         return -1
     index += 1
     while index < stack_length:
-        char = memory[index]
+        char = source_buffer[index]
         if char == capture:
             return index
         if char == ord('\n') or char == ord('\r'):
             return -1
         if char == ord('\\'):
             index += 1
-            if index >= stack_length or memory[index] == ord('10') or memory[index] == ord('\r'):
+            if index >= stack_length or source_buffer[index] == ord('10') or source_buffer[index] == ord('\r'):
                 return -1
         index += 1
     return -1
@@ -349,7 +316,7 @@ def getEndOfWord(index: int) -> int:
     return index
 
 def skipLine(index: int) -> int:
-    while index < stack_length and memory[index] != ord('10'):
+    while index < stack_length and source_buffer[index] != ord('10'):
         index += 1
     if index < stack_length:
         index += 1
@@ -358,11 +325,11 @@ def skipLine(index: int) -> int:
 def isComment(index: int) -> int:
     if index < 0 or index + 1 >= stack_length:
         return 0
-    if memory[index] != ord('/'):
+    if source_buffer[index] != ord('/'):
         return 0
-    if memory[index + 1] == ord('/'):
+    if source_buffer[index + 1] == ord('/'):
         return 1 # line comment
-    if memory[index + 1] == ord('*'):
+    if source_buffer[index + 1] == ord('*'):
         return 2 # block comment
     return 0
 
@@ -370,51 +337,80 @@ def skipBlockComment(index: int) -> int:
     start = index
     index += 2
     while index + 1 < stack_length:
-        if memory[index] == ord('*') and memory[index + 1] == ord('/'):
+        if source_buffer[index] == ord('*') and source_buffer[index + 1] == ord('/'):
             return index + 2
         index += 1
     lexer_error(s_unterminated_comment, start)
     return stack_length
 
-def equals2(index: int, length: int, c1: int, c2: int) -> int:
-    if length != 2 or index < 0 or index + 2 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 else 0
-
-def equals3(index: int, length: int, c1: int, c2: int, c3: int) -> int:
-    if length != 3 or index < 0 or index + 3 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 else 0
-
-def equals4(index: int, length: int, c1: int, c2: int, c3: int, c4: int) -> int:
-    if length != 4 or index < 0 or index + 4 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 else 0
-
-def equals5(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int) -> int:
-    if length != 5 or index < 0 or index + 5 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 else 0
-
-def equals6(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int) -> int:
-    if length != 6 or index < 0 or index + 6 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 else 0
-
-def equals7(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int) -> int:
-    if length != 7 or index < 0 or index + 7 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 else 0
-
-def equals8(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int) -> int:
-    if length != 8 or index < 0 or index + 8 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 else 0
-
-def equals9(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int) -> int:
-    if length != 9 or index < 0 or index + 9 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 else 0
-
-def equals10(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
-    if length != 10 or index < 0 or index + 10 > stack_length: return 0
-    return 1 if memory[index] == c1 and memory[index + 1] == c2 and memory[index + 2] == c3 and memory[index + 3] == c4 and memory[index + 4] == c5 and memory[index + 5] == c6 and memory[index + 6] == c7 and memory[index + 7] == c8 and memory[index + 8] == c9 and memory[index + 9] == c10 else 0
-
-# -----------------------------------------------------------------------------
-# Lexer
-# -----------------------------------------------------------------------------
+other_builtin_type: int = 1 # global
+other_identifier: int = 2 # global
+other_unsigned_integer: int = 3 # global
+other_signed_integer: int = 4 # global
+other_decimal: int = 5 # global
+other_string_literal: int = 6 # global
+other_character_literal: int = 7 # global
+res_export: int = 10 # global
+res_import: int = 11 # global
+res_if: int = 12 # global
+res_else: int = 13 # global
+res_while: int = 14 # global
+res_return: int = 15 # global
+res_break: int = 16 # global
+res_continue: int = 17 # global
+res_struct: int = 18 # global
+res_typedef: int = 19 # global
+res_const: int = 20 # global
+op_add: int = 30 # `+` global
+op_sub: int = 31 # `-` global
+op_mul: int = 32 # `*` global
+op_div: int = 33 # `/` global
+op_mod: int = 34 # `%` global
+op_bitwise_and: int = 35 # `&` global
+op_bitwise_or: int = 36 # `|` global
+op_bitwise_xor: int = 37 # `^`  global
+op_shl: int = 38 # `<<` global
+op_shr: int = 39 # `>>` global
+op_eq: int = 40 # `==` global
+op_neq: int = 41 # `!=` global
+op_lt: int = 42 # `<` global
+op_gt: int = 43 # `>` global
+op_lte: int = 44 # `<=` global
+op_gte: int = 45 # `>=` global
+op_assign: int = 46 # `=` global
+op_add_assign: int = 47 # `+=` global
+op_sub_assign: int = 48 # `-=` global
+op_mul_assign: int = 49 # `*=` global
+op_div_assign: int = 50 # `/=` global
+op_mod_assign: int = 51 # `%=` global
+op_bitwise_and_assign: int = 52 # `&=` global
+op_bitwise_or_assign: int = 53 # `|=` global
+op_bitwise_xor_assign: int = 54 # `^=`  global
+op_logical_and: int = 55 # `&&` global
+op_logical_or: int = 56 # `||` global
+op_logical_not: int = 57 # `!` global
+op_bitwise_not: int = 58 # `~` global
+op_bitwise_not_assign: int = 59 # `~=` global
+op_increment: int = 60 # `++` global
+op_decrement: int = 61 # `--` global
+op_left_bracket: int = 62 # `[` global
+op_right_bracket: int = 63 # `]` global
+op_left_parenthesis: int = 64 # `(` global
+op_right_parenthesis: int = 65 # `)` global
+op_left_brace: int = 66 # `{` global
+op_right_brace: int = 67 # `}` global
+op_back_slash: int = 68 # `\` global
+op_semicolon: int = 69 # `;` global
+op_colon: int = 70 # `:` global
+op_single_quote: int = 71 # `'` global
+op_double_quote: int = 72 # `"` global
+op_comma: int = 73 # `,` global
+op_backtick: int = 74 # ` global
+op_question_mark: int = 75 # `?` global
+op_dot: int = 76 # `.` global
+op_at: int = 77 # `@` global
+op_hashtag: int = 78 # `#` global
+op_dollar: int = 79 # `$` global
 
 def update_lexer_stack_pointer(value: int) -> None:
     global lexer_stack_pointer
@@ -487,6 +483,8 @@ def isKeyword(index: int, length: int) -> int:
         return res_struct
     if equals7(index, length, ord('t'), ord('y'), ord('p'), ord('e'), ord('d'), ord('e'), ord('f')):
         return res_typedef
+    if equals5(index, length, ord('c'), ord('o'), ord('n'), ord('s'), ord('t')):
+        return res_const
     return -1
 
 def isType(index: int, length: int) -> int:
@@ -508,25 +506,25 @@ def isType(index: int, length: int) -> int:
 def getDoubleOperator(index: int) -> int:
     if index < 0 or index + 1 >= stack_length:
         return -1
-    if memory[index] == ord('=') and memory[index + 1] == ord('='): return op_eq
-    if memory[index] == ord('+') and memory[index + 1] == ord('='): return op_add_assign
-    if memory[index] == ord('-') and memory[index + 1] == ord('='): return op_sub_assign
-    if memory[index] == ord('*') and memory[index + 1] == ord('='): return op_mul_assign
-    if memory[index] == ord('/') and memory[index + 1] == ord('='): return op_div_assign
-    if memory[index] == ord('%') and memory[index + 1] == ord('='): return op_mod_assign
-    if memory[index] == ord('&') and memory[index + 1] == ord('='): return op_bitwise_and_assign
-    if memory[index] == ord('|') and memory[index + 1] == ord('='): return op_bitwise_or_assign
-    if memory[index] == ord('^') and memory[index + 1] == ord('='): return op_bitwise_xor_assign
-    if memory[index] == ord('<') and memory[index + 1] == ord('='): return op_lte
-    if memory[index] == ord('>') and memory[index + 1] == ord('='): return op_gte
-    if memory[index] == ord('!') and memory[index + 1] == ord('='): return op_neq
-    if memory[index] == ord('>') and memory[index + 1] == ord('>'): return op_shr
-    if memory[index] == ord('<') and memory[index + 1] == ord('<'): return op_shl
-    if memory[index] == ord('&') and memory[index + 1] == ord('&'): return op_logical_and
-    if memory[index] == ord('|') and memory[index + 1] == ord('|'): return op_logical_or
-    if memory[index] == ord('+') and memory[index + 1] == ord('+'): return op_increment
-    if memory[index] == ord('-') and memory[index + 1] == ord('-'): return op_decrement
-    if memory[index] == ord('~') and memory[index + 1] == ord('='): return op_bitwise_not_assign
+    if source_buffer[index] == ord('=') and source_buffer[index + 1] == ord('='): return op_eq
+    if source_buffer[index] == ord('+') and source_buffer[index + 1] == ord('='): return op_add_assign
+    if source_buffer[index] == ord('-') and source_buffer[index + 1] == ord('='): return op_sub_assign
+    if source_buffer[index] == ord('*') and source_buffer[index + 1] == ord('='): return op_mul_assign
+    if source_buffer[index] == ord('/') and source_buffer[index + 1] == ord('='): return op_div_assign
+    if source_buffer[index] == ord('%') and source_buffer[index + 1] == ord('='): return op_mod_assign
+    if source_buffer[index] == ord('&') and source_buffer[index + 1] == ord('='): return op_bitwise_and_assign
+    if source_buffer[index] == ord('|') and source_buffer[index + 1] == ord('='): return op_bitwise_or_assign
+    if source_buffer[index] == ord('^') and source_buffer[index + 1] == ord('='): return op_bitwise_xor_assign
+    if source_buffer[index] == ord('<') and source_buffer[index + 1] == ord('='): return op_lte
+    if source_buffer[index] == ord('>') and source_buffer[index + 1] == ord('='): return op_gte
+    if source_buffer[index] == ord('!') and source_buffer[index + 1] == ord('='): return op_neq
+    if source_buffer[index] == ord('>') and source_buffer[index + 1] == ord('>'): return op_shr
+    if source_buffer[index] == ord('<') and source_buffer[index + 1] == ord('<'): return op_shl
+    if source_buffer[index] == ord('&') and source_buffer[index + 1] == ord('&'): return op_logical_and
+    if source_buffer[index] == ord('|') and source_buffer[index + 1] == ord('|'): return op_logical_or
+    if source_buffer[index] == ord('+') and source_buffer[index + 1] == ord('+'): return op_increment
+    if source_buffer[index] == ord('-') and source_buffer[index + 1] == ord('-'): return op_decrement
+    if source_buffer[index] == ord('~') and source_buffer[index + 1] == ord('='): return op_bitwise_not_assign
     return -1
 
 def getOperator(index: int) -> int:
@@ -537,37 +535,37 @@ def getOperator(index: int) -> int:
     if double != -1: 
         return double
 
-    elif memory[index] == ord('-'): return op_sub
-    elif memory[index] == ord('='): return op_assign
-    elif memory[index] == ord('+'): return op_add
-    elif memory[index] == ord('['): return op_left_bracket
-    elif memory[index] == ord(']'): return op_right_bracket
-    elif memory[index] == ord('{'): return op_left_brace
-    elif memory[index] == ord('}'): return op_right_brace
-    elif memory[index] == ord('|'): return op_bitwise_or
-    elif memory[index] == ord('\\'): return op_back_slash
-    elif memory[index] == ord(';'): return op_semicolon
-    elif memory[index] == ord(':'): return op_colon
-    elif memory[index] == ord('\''): return op_single_quote
-    elif memory[index] == ord('"'): return op_double_quote
-    elif memory[index] == ord(','): return op_comma
-    elif memory[index] == ord('<'): return op_lt
-    elif memory[index] == ord('.'): return op_dot
-    elif memory[index] == ord('>'): return op_gt
-    elif memory[index] == ord('/'): return op_div
-    elif memory[index] == ord('?'): return op_question_mark
-    elif memory[index] == ord('!'): return op_logical_not
-    elif memory[index] == ord('@'): return op_at
-    elif memory[index] == ord('#'): return op_hashtag
-    elif memory[index] == ord('$'): return op_dollar
-    elif memory[index] == ord('%'): return op_mod
-    elif memory[index] == ord('^'): return op_bitwise_xor
-    elif memory[index] == ord('&'): return op_bitwise_and
-    elif memory[index] == ord('*'): return op_mul
-    elif memory[index] == ord('('): return op_left_parenthesis
-    elif memory[index] == ord(')'): return op_right_parenthesis
-    elif memory[index] == ord('`'): return op_backtick
-    elif memory[index] == ord('~'): return op_bitwise_not
+    elif source_buffer[index] == ord('-'): return op_sub
+    elif source_buffer[index] == ord('='): return op_assign
+    elif source_buffer[index] == ord('+'): return op_add
+    elif source_buffer[index] == ord('['): return op_left_bracket
+    elif source_buffer[index] == ord(']'): return op_right_bracket
+    elif source_buffer[index] == ord('{'): return op_left_brace
+    elif source_buffer[index] == ord('}'): return op_right_brace
+    elif source_buffer[index] == ord('|'): return op_bitwise_or
+    elif source_buffer[index] == ord('\\'): return op_back_slash
+    elif source_buffer[index] == ord(';'): return op_semicolon
+    elif source_buffer[index] == ord(':'): return op_colon
+    elif source_buffer[index] == ord('\''): return op_single_quote
+    elif source_buffer[index] == ord('"'): return op_double_quote
+    elif source_buffer[index] == ord(','): return op_comma
+    elif source_buffer[index] == ord('<'): return op_lt
+    elif source_buffer[index] == ord('.'): return op_dot
+    elif source_buffer[index] == ord('>'): return op_gt
+    elif source_buffer[index] == ord('/'): return op_div
+    elif source_buffer[index] == ord('?'): return op_question_mark
+    elif source_buffer[index] == ord('!'): return op_logical_not
+    elif source_buffer[index] == ord('@'): return op_at
+    elif source_buffer[index] == ord('#'): return op_hashtag
+    elif source_buffer[index] == ord('$'): return op_dollar
+    elif source_buffer[index] == ord('%'): return op_mod
+    elif source_buffer[index] == ord('^'): return op_bitwise_xor
+    elif source_buffer[index] == ord('&'): return op_bitwise_and
+    elif source_buffer[index] == ord('*'): return op_mul
+    elif source_buffer[index] == ord('('): return op_left_parenthesis
+    elif source_buffer[index] == ord(')'): return op_right_parenthesis
+    elif source_buffer[index] == ord('`'): return op_backtick
+    elif source_buffer[index] == ord('~'): return op_bitwise_not
     else: return -1
 
 def isValidIdentifier(index: int, length: int) -> int:
@@ -586,18 +584,18 @@ def isValidIdentifier(index: int, length: int) -> int:
 def isNumberStart(index: int) -> int:
     if index < 0 or index >= stack_length:
         return 0
-    return 1 if isIndexDegit(index) or (memory[index] == 46 and isIndexDegit(index + 1)) else 0
+    return 1 if isIndexDegit(index) or (source_buffer[index] == 46 and isIndexDegit(index + 1)) else 0
 
 def captureNumber(index: int) -> int:
     start = index
     while isIndexDegit(index):
         index += 1
-    if index < stack_length and memory[index] == 46:
+    if index < stack_length and source_buffer[index] == 46:
         index += 1
         while isIndexDegit(index):
             index += 1
 
-    if index < stack_length and (isIdentifierStart(index) or memory[index] == 46):
+    if index < stack_length and (isIdentifierStart(index) or source_buffer[index] == 46):
         lexer_error(s_invalid_number, start)
     return index
 
@@ -608,7 +606,7 @@ def isNumber(index: int, length: int) -> int:
     found_digit = 0
     end = index + length
     while index < end:
-        if memory[index] == 46:
+        if source_buffer[index] == 46:
             if found_decimal:
                 return -1
             found_decimal = 1
@@ -624,19 +622,19 @@ def isNumber(index: int, length: int) -> int:
 def isHexDigit(index: int) -> int:
     if index < 0 or index >= stack_length:
         return 0
-    char = memory[index]
+    char = source_buffer[index]
     return 1 if isIndexDegit(index) or (char >= ord('A') and char <= ord('F')) or (char >= 97 and char <= 102) else 0
 
 def validateLiteral(start: int, end: int, capture: int) -> int:
     index = start + 1
     character_count = 0
     while index < end:
-        if memory[index] == 92:
+        if source_buffer[index] == 92:
             escape_start = index
             index += 1
             if index >= end:
                 lexer_error(s_invalid_escape, escape_start)
-            char = memory[index]
+            char = source_buffer[index]
             if char == 120: # \x followed by one or more hex digits
                 index += 1
                 if index >= end or not isHexDigit(index):
@@ -645,7 +643,7 @@ def validateLiteral(start: int, end: int, capture: int) -> int:
                     index += 1
             elif char >= 48 and char <= 55: # up to three octal digits
                 count = 0
-                while index < end and count < 3 and memory[index] >= 48 and memory[index] <= 55:
+                while index < end and count < 3 and source_buffer[index] >= 48 and source_buffer[index] <= 55:
                     index += 1
                     count += 1
             elif char == 39 or char == 34 or char == 63 or char == 92 or char == 97 or char == 98 or char == 102 or char == 110 or char == 114 or char == 116 or char == 118:
@@ -664,7 +662,7 @@ def validateLiteral(start: int, end: int, capture: int) -> int:
 def getTypeId(index: int, length: int) -> int:
     if index < 0 or length <= 0 or index + length > stack_length:
         return -1
-    char = memory[index]
+    char = source_buffer[index]
     if char == 34 or char == 39:
         end = getEndOfCapture(index, char)
         if end != index + length - 1:
@@ -705,7 +703,7 @@ def lex():
             index = skipBlockComment(index)
             continue
 
-        char = memory[index]
+        char = source_buffer[index]
         if char == 34 or char == 39:
             end = getEndOfCapture(index, char)
             if end == -1:
@@ -731,25 +729,372 @@ def lex():
 
 # -----------------------------------------------------------------------------
 # Parser
-# -----------------------------------------------------------------------------\
+# -----------------------------------------------------------------------------
 
-def parse():
-    index = 0
+# CONSTANTS -------------------------------------------------------------------
+
+TOKEN_LENGTH = 6
+NODE_LENGTH = 16
+
+NULL_NODE = 0
+INVALID_TOKEN = 0xFFFFFFFF
+
+# Node types
+NODE_PROGRAM    = 1
+NODE_LIST       = 2
+NODE_FUNCTION   = 3
+NODE_SIGNATURE  = 4
+NODE_PARAMETER  = 5
+NODE_BLOCK      = 6
+NODE_VARIABLE   = 7
+NODE_ASSIGNMENT = 8
+NODE_BINARY     = 9
+NODE_UNARY      = 10
+NODE_LITERAL    = 11
+NODE_IDENTIFIER = 12
+NODE_RETURN     = 13
+NODE_IF         = 14
+NODE_WHILE      = 15
+NODE_CALL       = 16
+NODE_TYPE       = 17
+
+# Node structure offsets
+# { type_id: u8, flags: u8, reserved: u16, a: u32, b: u32, c: u32 }
+
+NODE_TYPE_OFFSET  = 0
+NODE_FLAGS_OFFSET = 1
+NODE_A_OFFSET     = 4
+NODE_B_OFFSET     = 8
+NODE_C_OFFSET     = 12
+
+# Node flags
+FLAG_NONE   = 0
+FLAG_CONST  = 1 << 0
+FLAG_EXPORT = 1 << 1
+FLAG_IMPORT = 1 << 2
+
+# Operator precedence
+PRECEDENCE_NONE           = -1
+PRECEDENCE_ASSIGNMENT     = 0
+PRECEDENCE_LOGICAL_OR     = 1
+PRECEDENCE_LOGICAL_AND    = 2
+PRECEDENCE_BITWISE_OR     = 3
+PRECEDENCE_BITWISE_XOR    = 4
+PRECEDENCE_BITWISE_AND    = 5
+PRECEDENCE_EQUALITY       = 6
+PRECEDENCE_COMPARISON     = 7
+PRECEDENCE_SHIFT          = 8
+PRECEDENCE_ADDITIVE       = 9
+PRECEDENCE_MULTIPLICATIVE = 10
+PRECEDENCE_UNARY          = 11
+PRECEDENCE_POSTFIX        = 12
+
+# Errors
+UNEXPECTED_TOKEN = 1
+INVALID_TYPE = 2
+
+# GLOBAL VARIABLES ------------------------------------------------------------
+
+token_count = 0
+token_index = 0
+
+parser_pointer = NODE_LENGTH
+root_node = NULL_NODE
+
+# LEXER BUFFER ACCESS ---------------------------------------------------------
+
+# Returns the byte address of a token in lexer_buffer.
+def get_token_address(index: int) -> int:
+    address = TOKEN_LENGTH * index
+    if index < 0 or address + TOKEN_LENGTH > lexer_stack_length:
+        runtime_error(s_index_out_of_bounds)
+    return address
+
+# Returns the type ID of a token.
+def get_token_type(index: int) -> int:
+    address = get_token_address(index)
+    return lexer_buffer[address]
+
+# Returns the length of a token in the source buffer.
+def get_token_length(index: int) -> int:
+    address = get_token_address(index)
+    return lexer_buffer[address + 1]
+
+# Returns the starting address of a token in the source buffer.
+def get_token_start(index: int) -> int:
+    address = get_token_address(index) + 2
+    return read_lexer_stack_i32(address)
+
+# Returns a source character at an offset within a token.
+def get_token_character(index: int, offset: int) -> int:
+    location = get_token_start(index) + offset    
+    return source_buffer[location]
+
+# TOKEN NAVIGATION ------------------------------------------------------------
+
+# Checks whether there are any remaining tokens.
+def has_token() -> bool:
+    return token_index < token_count
+
+# Returns the current token index without advancing.
+def peek_token() -> int:
+    return token_index
+
+# Returns the current token's type without advancing.
+def peek_token_type() -> int:
+    return get_token_type(token_index)
+
+# Returns the next token's type without advancing.
+def peek_next_token_type() -> int:
+    if token_index + 1 >= token_count:
+        runtime_error(s_index_out_of_bounds)
+    return get_token_type(token_index + 1)
+
+# Returns the current token index and advances to the next token.
+def consume_token() -> int:
+    global token_index
+    if token_index + 1 >= token_count:
+        runtime_error(s_index_out_of_bounds)
+    token_index += 1
+    return token_index
+
+# Checks whether the current token matches the specified type.
+def check_token(type_id: int) -> bool:
+    if not has_token():
+        return False
+    return peek_token_type() == type_id
+
+# Consumes the current token if its type matches.
+def match_token(type_id: int) -> bool:
+    if check_token(type_id):
+        consume_token()
+        return True
+    return False
+
+# Consumes the expected token or produces a syntax error.
+def expect_token(type_id: int) -> int:
+    if check_token(type_id) == type_id:
+        return consume_token()
+    
+    parser_error(token_index, UNEXPECTED_TOKEN)    
+    return INVALID_TOKEN
+
+# PARSER BUFFER ACCESS --------------------------------------------------------
+
+# Reads an unsigned 32-bit integer from parser_buffer.
+def parser_read_u32(address: int) -> int:
+    if address < 0 or address + 4 > len(parser_buffer):
+        runtime_error(s_index_out_of_bounds)
+
+    return (parser_buffer[address] | (parser_buffer[address + 1] << 8) | (parser_buffer[address + 2] << 16) | (parser_buffer[address + 3] << 24))
+
+# Writes an unsigned 32-bit integer into parser_buffer.
+def parser_write_u32(address: int, value: int) -> None:
+    if address < 0 or address + 4 > len(parser_buffer):
+        runtime_error(s_index_out_of_bounds)
+
+    parser_buffer[address] = value & 0xFF
+    parser_buffer[address + 1] = (value >> 8) & 0xFF
+    parser_buffer[address + 2] = (value >> 16) & 0xFF
+    parser_buffer[address + 3] = (value >> 24) & 0xFF
+
+# Converts a node index into a byte address.
+def get_node_address(node: int) -> int:
+    address = NODE_LENGTH * node
+    if node < 0 or address + NODE_LENGTH > parser_stack_length:
+        runtime_error(s_index_out_of_bounds)
+    return address
+
+# Allocates and initializes a node, returning its index.
+def create_node(type_id: int, a: int = 0, b: int = 0, c: int = 0, flags: int = 0) -> int:
+    global parser_pointer
+
+    address = parser_pointer
+
+    if address + NODE_LENGTH > len(parser_buffer):
+        runtime_error(s_index_out_of_bounds)
+
+    parser_buffer[address + NODE_TYPE_OFFSET] = type_id
+    parser_buffer[address + NODE_FLAGS_OFFSET] = flags
+
+    parser_buffer[address + 2] = 0
+    parser_buffer[address + 3] = 0
+
+    parser_write_u32(address + NODE_A_OFFSET, a)
+    parser_write_u32(address + NODE_B_OFFSET, b)
+    parser_write_u32(address + NODE_C_OFFSET, c)
+
+    parser_pointer += NODE_LENGTH
+
+    return address // NODE_LENGTH # // is floor division
+
+# Returns the type ID of a node.
+def get_node_type(node: int) -> int:
+    address = get_node_address(node)
+    return parser_buffer[address + NODE_TYPE_OFFSET]
+
+# Returns the flags of a node.
+def get_node_flags(node: int) -> int:
+    address = get_node_address(node)
+    return parser_buffer[address + NODE_FLAGS_OFFSET]
+
+# Returns the value stored in a node's A field.
+def get_node_a(node: int) -> int:
+    address = get_node_address(node)
+    return parser_read_u32(address + NODE_A_OFFSET)
+
+# Returns the value stored in a node's B field.
+def get_node_b(node: int) -> int:
+    address = get_node_address(node)
+    return parser_read_u32(address + NODE_B_OFFSET)
+
+# Returns the value stored in a node's C field.
+def get_node_c(node: int) -> int:
+    address = get_node_address(node)
+    return parser_read_u32(address + NODE_C_OFFSET)
+
+# Updates the flags of a node.
+def set_node_flags(node: int, value: int) -> None:
+    address = get_node_address(node)
+    parser_buffer[address + NODE_FLAGS_OFFSET] = value
+
+# Updates the value stored in a node's A field.
+def set_node_a(node: int, value: int) -> None:
+    address = get_node_address(node)
+    parser_write_u32(address + NODE_A_OFFSET, value)
+
+# Updates the value stored in a node's B field.
+def set_node_b(node: int, value: int) -> None:
+    address = get_node_address(node)
+    parser_write_u32(address + NODE_B_OFFSET, value)
+
+# Updates the value stored in a node's C field.
+def set_node_c(node: int, value: int) -> None:
+    address = get_node_address(node)
+    parser_write_u32(address + NODE_C_OFFSET, value)
+
+# NODE LIST MANAGEMENT --------------------------------------------------------
+
+# Creates a list node containing the specified item node.
+def create_list(item: int) -> int:
+    return create_node(NODE_LIST, item, NULL_NODE)
+
+# Appends an item to a node list and returns its head.
+def append_list(head: int, item: int) -> int:
+    new_node = create_list(item)
+
+    if head == NULL_NODE:
+        return new_node
+    
+    current = head
+
+    while get_node_b(current) != NULL_NODE:
+        current = get_node_b(current)
+
+    set_node_b(current, new_node)
+
+    return head
+
+# PARSER: GENERAL -------------------------------------------------------------
+
+# Parses the entire token stream and returns the program node.
+def parse() -> int:
+    global token_index, parser_pointer, root_node
+
+    token_index = 0
+    parser_pointer = NULL_NODE
+
+    declarations = NULL_NODE
+
+    while has_token():
+        declaration = parse_declaration()
+        declarations = append_list(declarations, declaration)
+    
+    root_node = create_node(NODE_PROGRAM, declarations)
+
+    return root_node
+
+# Parses a top-level declaration such as a function or variable.
+def parse_declaration() -> int:
+    flags = parse_modifiers()
+    type_node = parse_type()
+    name_token = expect_token(other_identifier)
+
+    if check_token(op_left_parenthesis):
+        return parse_function(flags, type_node, name_token)
+
+    return parse_variable(flags, type_node, name_token)
+
+# Parses declaration modifiers such as export, import and const.
+def parse_modifiers() -> int:
+    flags = 0
+    while has_token():
+        if match_token(res_import):
+            flags |= FLAG_IMPORT
+        elif match_token(res_export):
+            flags |= FLAG_EXPORT
+        elif match_token(res_const):
+            flags |= FLAG_CONST
+        else:
+            break
+    return flags
+
+# Parses a type and returns its corresponding type node.
+def parse_type() -> int:
+    if check_token(other_builtin_type):
+        token = consume_token()
+        return create_node(NODE_TYPE, token_index)
+    parser_error(token_index, INVALID_TYPE)
+
+# Parses a sequence of statements enclosed in braces.
+def parse_block() -> int:
+    expect_token(op_left_brace)
+
+    statements = NULL_NODE
+
+    while has_token() and not check_token(op_right_brace):
+        statement = parse_statement()
+        statements = append_list(statements, statement)
+
+    expect_token(op_right_brace)
+
+    return create_node(NODE_BLOCK, statements)
+
+# Determines and parses the current statement.
+def parse_statement() -> int:
+    if check_token(res_return):
+        return parse_return()
+    if check_token(op_left_brace):
+        return parse_block()
+    if check_token(res_if):
+        return parse_if()
+    if check_token(res_while):
+        return parse_while()
+    if check_token(other_builtin_type) or check_token(res_const):
+        flags = parse_modifiers()
+        type_node = parse_type()
+        name_token = expect_token(other_identifier)
+
+        return parse_variable(flags, type_node, name_token)
+
+    return parse_expression_statement()
+
 
 
 # -----------------------------------------------------------------------------
-# Codegen helpers
+# Resolver
 # -----------------------------------------------------------------------------
-
+def resolve():
+    pass
 # -----------------------------------------------------------------------------
 # Compiler
 # -----------------------------------------------------------------------------
 def compile():
     pass
-
 def main():
     lex()
     parse()
+    resolve()
     compile()
 
 def _start():

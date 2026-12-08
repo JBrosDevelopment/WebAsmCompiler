@@ -49,6 +49,9 @@ This Project is to folliow the evolution of the Computers from opcode to program
 - [Compiler](#compiler)
   - [Converting CWeb to WAL example](#converting-cweb-to-wal-example)
   - [Outlining CWeb Version 1](#outlining-cweb-version-1)
+  - [Beginning Work](#beginning-work)
+    - [Lexer](#lexer)
+    - [Parser](#parser)
 
 # Setting Up WebAsm
 
@@ -1549,3 +1552,31 @@ I'm going to first before anything outline what is included in the first version
 | do-while loop | `do <block> while (<condition>)` | :white_check_mark: | :x: | will be added later |
 | for loops | `for (<initalizer>;<condition>;<update>) <block>` | :white_check_mark: | :x: | will be added later |
 | strings | `"<text>"` | :white_check_mark: | :white_check_mark: | |
+
+## Beginning Work
+
+The compiler will have this workflow: Source -> Lexer (Tokens) -> Parser (AST) -> Resolver (AST with Symbols) -> Codegen (C output). I began work in a seperate Compiler.py file, then began translation into `Compiler/compiler.0.0.wal` file.
+
+### Lexer
+
+First thing I implemented was the Lexer. This wasn't too hard, and basically it works like this
+- Skips whitespace newlines, and comments
+- Reads a word, number, string, or operator
+- If it is string, capture characters until end of string
+- If it is a number, get end of number, looking out for `.`
+- If it is a word, get the `lexer_id` of the word checking if it is a reserved keyword or not
+- If it is an operator and is is apart of a two operator long operation, ie `&&`, `+=`, etc, then adjust accordingly and get the `lexer_id` of the operator
+- Store the token into lexer buffer as: `{ lexer_id: u8, length: u8, start: i32 }`
+  - `lexer_id` is the id of the token: `EXPORT: export`, `SEMICOLON: ;`, `OP_AND: &&`, etc.
+  - `length` is the length of the token in chars
+  - `start` is the starting index of the token in the source buffer
+
+Repeat this until there is no more tokens.
+
+Also another issue is that WAL doesn't have structs built into it, so storing these tokens meant remembering the offset of the properties of the tokens and applying the offset when getting the property. 
+
+I was able to finish the lexer fairly easily and started translating it into WAL. I updated WAL to Assembler.1.3 for easier use with define_globals and define_strings. I also found I could have multiple memories defined in the MEMORY section each for its own dedicate purpose (Lexer gets its own memory, parser its own, etc.) making memory a lot easier. The compiler is going to be complicated, but the WAL file is going to be prettier than the Assembler's WAL file.
+
+
+### Parser
+
