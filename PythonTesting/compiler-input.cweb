@@ -1,4 +1,8 @@
-export void main() {
-    int a = 2;
-    a += 25;
+#define export
+
+export void main(int al, int v) {
+    int a[2];
+    a[0] = 6;
+    a[1] = 7;
+    return a[0] * a[1] - (a[0] / a[1]);
 }

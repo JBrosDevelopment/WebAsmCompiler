@@ -19,9 +19,10 @@ lexer_stack_pointer = 0 # global
 lexer_stack_length = 1024 * 1024 # global
 lexer_buffer = [0] * lexer_stack_length # global token buffer
 
+token_count = 0
 parser_stack_pointer = 0 # global
 parser_stack_length = 1024 * 1024 # global
-parser_buffer = [] # global AST buffer
+parser_buffer = [0] * parser_stack_length # global AST buffer
 
 codegen_type_buffer = [] # global type buffer 
 codegen_import_buffer = [] # global import buffer 
@@ -61,6 +62,24 @@ s_at_line = " at line \0"
 s_comma_column = ", column \0"
 s_index_out_of_bounds = "Index Out of Bounds.\0"
 s_unexpected_token = "Unexpected token: \0"
+s_expected_token_found_end_of_file = "Expected token, found end of file.\0"
+s_parser_error_unexpected_token = "Parser error, unexepcted token.\0"
+s_parser_error_invalid_type = "Parser error, invalid type.\0"
+s_token_colon = "Token: \0"
+s_print_token_s1 = "Token \0"
+s_print_token_s2 = " { type: \0"
+s_print_token_s3 = ", length: \0"
+s_print_token_s4 = ", start: \0"
+s_print_token_s5 = ", value: \"\0"
+s_print_token_s6 = "\" }\0"
+s_print_node_s1 = "NULL\0"
+s_print_node_s2 = "Node \0"
+s_print_node_s3 = " { type: \0"
+s_print_node_s4 = ", flags: \0"
+s_print_node_s5 = ", a: \0"
+s_print_node_s6 = ", b: \0"
+s_print_node_s7 = ", c: \0"
+s_print_node_s8 = " }\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -116,7 +135,7 @@ def exit_program(status):
 def runtime_error(message: str):
     print_string(s_assembler_colon)
     print_string(message)
-    print_char(10)
+    print_char(ord('\n'))
     exit_program(1)
 
 def handle_cli_input():
@@ -316,7 +335,7 @@ def getEndOfWord(index: int) -> int:
     return index
 
 def skipLine(index: int) -> int:
-    while index < stack_length and source_buffer[index] != ord('10'):
+    while index < stack_length and source_buffer[index] != ord('\n'):
         index += 1
     if index < stack_length:
         index += 1
@@ -325,6 +344,8 @@ def skipLine(index: int) -> int:
 def isComment(index: int) -> int:
     if index < 0 or index + 1 >= stack_length:
         return 0
+    if source_buffer[index] == ord('#'):
+        return 1 # used for C not cweb
     if source_buffer[index] != ord('/'):
         return 0
     if source_buffer[index + 1] == ord('/'):
@@ -446,6 +467,7 @@ def write_lexer_stack_i32(address: int, value: int) -> None:
     increment_lexer_stack_pointer(4)
 
 def write_token(type_id: int, length: int, start: int) -> None:
+    global token_count
     # tokens are stored as: { type_id: byte, length: byte, start: int }, taking up (1 + 1 + 4) = 6 bytes
     if type_id <= 0 or type_id > 255 or length <= 0:
         lexer_error(s_invalid_token, start)
@@ -457,6 +479,7 @@ def write_token(type_id: int, length: int, start: int) -> None:
     if lexer_stack_pointer + 6 > lexer_stack_length:
         lexer_error(s_lexer_stack_limit, start)
 
+    token_count += 1
     write_to_lexer_stack(type_id)
     write_to_lexer_stack(length)
     write_lexer_stack_i32(lexer_stack_pointer, start)
@@ -757,9 +780,45 @@ NODE_IF         = 14
 NODE_WHILE      = 15
 NODE_CALL       = 16
 NODE_TYPE       = 17
+NODE_INDEX      = 18
+NODE_MEMBER     = 19
+NODE_ARRAY      = 20
 
-# Node structure offsets
-# { type_id: u8, flags: u8, reserved: u16, a: u32, b: u32, c: u32 }
+# NODE STRUCTURE --------------------------------------------------------------
+# {
+#     type_id:  u8,   # Offset 0
+#     flags:    u8,   # Offset 1
+#     reserved: u16,  # Offset 2
+#     a:        u32,  # Offset 4
+#     b:        u32,  # Offset 8
+#     c:        u32   # Offset 12
+# }
+# Total: 16 bytes
+
+# NODE FIELD DEFINITIONS ------------------------------------------------------
+#
+# NODE TYPE         A                   B                   C
+# -----------------------------------------------------------------------------
+# NODE_PROGRAM      declaration_list    unused              unused
+# NODE_LIST         item_node           next_list_node      unused
+# NODE_FUNCTION     name_token          signature_node      body_node
+# NODE_SIGNATURE    return_type_node    parameter_list      unused
+# NODE_PARAMETER    type_node           name_token          unused
+# NODE_BLOCK        statement_list      unused              unused
+# NODE_VARIABLE     type_node           name_token          initializer_node
+# NODE_ASSIGNMENT   destination_node    value_node          operator_token
+# NODE_BINARY       operator_token      left_node           right_node
+# NODE_UNARY        operator_token      operand_node        unused
+# NODE_LITERAL      literal_token       unused              unused
+# NODE_IDENTIFIER   name_token          unused              unused
+# NODE_RETURN       expression_node     unused              unused
+# NODE_IF           condition_node      then_node           else_node
+# NODE_WHILE        condition_node      body_node           unused
+# NODE_CALL         callee_node         argument_list       unused
+# NODE_TYPE         type_token          unused              unused
+# NODE_INDEX        array_node          index_node          unused
+# NODE_MEMBER       object_node         member_token        operator_token
+# NODE_ARRAY        element_type_node   size_node           unused
 
 NODE_TYPE_OFFSET  = 0
 NODE_FLAGS_OFFSET = 1
@@ -772,6 +831,7 @@ FLAG_NONE   = 0
 FLAG_CONST  = 1 << 0
 FLAG_EXPORT = 1 << 1
 FLAG_IMPORT = 1 << 2
+FLAG_POSTFIX = 1 << 3
 
 # Operator precedence
 PRECEDENCE_NONE           = -1
@@ -795,7 +855,6 @@ INVALID_TYPE = 2
 
 # GLOBAL VARIABLES ------------------------------------------------------------
 
-token_count = 0
 token_index = 0
 
 parser_pointer = NODE_LENGTH
@@ -853,10 +912,14 @@ def peek_next_token_type() -> int:
 # Returns the current token index and advances to the next token.
 def consume_token() -> int:
     global token_index
-    if token_index + 1 >= token_count:
+
+    if not has_token():
         runtime_error(s_index_out_of_bounds)
+
+    index = token_index
     token_index += 1
-    return token_index
+
+    return index
 
 # Checks whether the current token matches the specified type.
 def check_token(type_id: int) -> bool:
@@ -873,7 +936,7 @@ def match_token(type_id: int) -> bool:
 
 # Consumes the expected token or produces a syntax error.
 def expect_token(type_id: int) -> int:
-    if check_token(type_id) == type_id:
+    if peek_token_type() == type_id:
         return consume_token()
     
     parser_error(token_index, UNEXPECTED_TOKEN)    
@@ -1002,7 +1065,7 @@ def parse() -> int:
     global token_index, parser_pointer, root_node
 
     token_index = 0
-    parser_pointer = NULL_NODE
+    parser_pointer = NODE_LENGTH
 
     declarations = NULL_NODE
 
@@ -1043,7 +1106,7 @@ def parse_modifiers() -> int:
 def parse_type() -> int:
     if check_token(other_builtin_type):
         token = consume_token()
-        return create_node(NODE_TYPE, token_index)
+        return create_node(NODE_TYPE, token)
     parser_error(token_index, INVALID_TYPE)
 
 # Parses a sequence of statements enclosed in braces.
@@ -1079,21 +1142,480 @@ def parse_statement() -> int:
 
     return parse_expression_statement()
 
+# PARSER: DECLARATIONS---------------------------------------------------------
 
+# Parses a function declaration, signature and body if present.
+def parse_function(flags: int, type_node: int, name_token: int) -> int:
+    expect_token(op_left_parenthesis)
+    signature = parse_signature(type_node)
+    expect_token(op_right_parenthesis)
+
+    body = NULL_NODE
+
+    if check_token(op_left_brace):
+        body = parse_block()
+    else:
+        expect_token(op_semicolon)
+
+    return create_node(NODE_FUNCTION, name_token, signature, body, flags)
+
+# Parses a function's parameter list and return type.
+def parse_signature(type_node: int) -> int:
+    parameter_list = NULL_NODE
+    if not check_token(op_right_parenthesis):
+        parameter_list = parse_parameters()
+
+    return create_node(NODE_SIGNATURE, type_node, parameter_list)
+
+# Parses a list of function parameters.
+def parse_parameters() -> int:
+    parameters = NULL_NODE
+
+    if check_token(op_right_parenthesis):
+        return parameters
+
+    while has_token():
+        parameter = parse_parameter()
+        parameters = append_list(parameters, parameter)
+
+        if not match_token(op_comma):
+            break
+
+    return parameters
+
+# Parses an individual function parameter.
+def parse_parameter() -> int:
+    type_node = parse_type()
+    name_token = expect_token(other_identifier)
+    return create_node(NODE_PARAMETER, type_node, name_token)
+
+# Parses a variable declaration and its optional initializer.
+def parse_variable(flags: int, type_node: int, name_token: int) -> int:
+    while check_token(op_left_bracket):
+        type_node = parse_array(type_node)
+
+    initialiazer = NULL_NODE
+    if match_token(op_assign):
+        initialiazer = parse_expression()
+    
+    expect_token(op_semicolon)
+    return create_node(NODE_VARIABLE, type_node ,name_token, initialiazer, flags)
+
+# Parses an array declaration using an existing element type.
+def parse_array(type_node: int) -> int:
+    expect_token(op_left_bracket)
+
+    size_node = NULL_NODE
+
+    if not check_token(op_right_bracket):
+        size_node = parse_expression()
+
+    expect_token(op_right_bracket)
+
+    return create_node(NODE_ARRAY, type_node, size_node)
+
+# PARSER: STATEMENTS ----------------------------------------------------------
+
+# Parses a return statement and its optional expression.
+def parse_return() -> int:
+    expect_token(res_return)
+    expression = NULL_NODE
+    if not check_token(op_semicolon):
+        expression = parse_expression()
+    expect_token(op_semicolon)
+    return create_node(NODE_RETURN, expression)
+
+# Parses an if statement and its optional else branch.
+def parse_if() -> int:
+    expect_token(res_if)
+    expect_token(op_left_parenthesis)
+    condition_node = parse_expression()
+    expect_token(op_right_parenthesis)
+    
+    then_node = parse_statement()
+    
+    else_node = NULL_NODE
+    if match_token(res_else):
+        else_node = parse_statement()
+
+    return create_node(NODE_IF, condition_node, then_node, else_node)
+
+# Parses a while loop's condition and body.
+def parse_while() -> int:
+    expect_token(res_while)
+    expect_token(op_left_parenthesis)
+    condition_node = parse_expression()
+    expect_token(op_right_parenthesis)
+    
+    body_node = parse_statement()
+
+    return create_node(NODE_WHILE, condition_node, body_node)
+
+# Parses an expression statement and consume semicolon.
+def parse_expression_statement() -> int:
+
+    expression = parse_expression()
+
+    expect_token(op_semicolon)
+
+    return expression
+
+# PARSER: EXPRESSIONS ---------------------------------------------------------
+
+# Returns the precedence of a binary or assignment operator.
+def get_operator_precedence(type_id: int) -> int:
+    if type_id == op_assign:
+        return PRECEDENCE_ASSIGNMENT
+    if type_id == op_logical_or:
+        return PRECEDENCE_LOGICAL_OR
+    if type_id == op_logical_and:
+        return PRECEDENCE_LOGICAL_AND
+    if type_id == op_bitwise_or:
+        return PRECEDENCE_BITWISE_OR
+    if type_id == op_bitwise_xor:
+        return PRECEDENCE_BITWISE_XOR
+    if type_id == op_bitwise_and:
+        return PRECEDENCE_BITWISE_AND
+    if type_id == op_eq or type_id == op_neq:
+        return PRECEDENCE_EQUALITY
+    if type_id == op_lt or type_id == op_gt or type_id == op_lte or type_id == op_gte:
+        return PRECEDENCE_COMPARISON
+    if type_id == op_shl or type_id == op_shr:
+        return PRECEDENCE_SHIFT
+    if type_id == op_add or type_id == op_sub:
+        return PRECEDENCE_ADDITIVE
+    if type_id == op_mul or type_id == op_div or type_id == op_mod:
+        return PRECEDENCE_MULTIPLICATIVE
+    return PRECEDENCE_NONE
+
+# Checks whether an operator associates from right to left.
+def is_right_associative(type_id: int) -> bool:
+    return type_id == op_assign
+
+# Checks whether a token represents a unary operator.
+def is_unary_operator(type_id: int) -> bool:
+    return (type_id == op_add
+        or type_id == op_sub
+        or type_id == op_logical_not
+        or type_id == op_bitwise_not
+        or type_id == op_increment
+        or type_id == op_decrement
+        or type_id == op_mul
+        or type_id == op_bitwise_and
+    )
+
+# Checks whether a token represents a literal value.
+def is_literal(type_id: int) -> bool:
+    return (type_id == other_character_literal
+            or type_id == other_string_literal
+            or type_id == other_decimal
+            or type_id == other_signed_integer
+            or type_id == other_unsigned_integer)
+
+# Parses an expression while respecting operator precedence.
+def parse_expression(min_precedence: int = 0) -> int:
+    left = parse_unary()
+
+    while has_token():
+        type_id = peek_token_type()
+        precedence = get_operator_precedence(type_id)
+
+        if precedence < min_precedence:
+            break
+
+        operator_token = consume_token()
+
+        # get the minimum precedence of the right operand.
+        if is_right_associative(type_id):
+            next_precedence = precedence
+        else:
+            next_precedence = precedence + 1
+
+        right = parse_expression(next_precedence)
+
+        if precedence == PRECEDENCE_ASSIGNMENT:
+            left = create_node(NODE_ASSIGNMENT, left, right, operator_token)
+        else:
+            left = create_node(NODE_BINARY, operator_token, left, right)
+
+    return left
+
+# Parses prefix unary operations or delegates to postfix parsing.
+def parse_unary() -> int:
+    if has_token() and is_unary_operator(peek_token_type()):
+        operator_token = consume_token()
+        operand_node = parse_unary()
+
+        return create_node(NODE_UNARY, operator_token, operand_node)
+    
+    return parse_postfix()
+
+# Parses postfix operations such as function calls.
+def parse_postfix() -> int:
+    node = parse_primary()
+    while has_token():
+        type_id = peek_token_type()
+
+        if type_id == op_left_parenthesis:
+            node = parse_call(node)
+        elif type_id == op_left_bracket:
+            node = parse_index(node)
+        elif type_id == op_dot:
+            node = parse_member_access(node)
+        elif type_id == op_increment or type_id == op_decrement:
+            operator_token = consume_token()
+            return create_node(NODE_UNARY, operator_token, node, FLAG_POSTFIX)
+        else:
+            break
+    return node
+
+# Parses literals, identifiers and parenthesized expressions.
+def parse_primary() -> int:
+    if not has_token():
+        runtime_error(s_expected_token_found_end_of_file)
+
+    elif is_literal(peek_token_type()):
+        return parse_literal()
+    elif check_token(other_identifier):
+        return parse_identifier()
+    elif match_token(op_left_parenthesis):
+        expression = parse_expression()
+        expect_token(op_right_parenthesis)
+        return expression
+    else:
+        parser_error(token_index, 1)
+
+# Parses a literal and creates its corresponding node.
+def parse_literal() -> int:
+    literal_node = consume_token()
+    return create_node(NODE_LITERAL, literal_node)
+
+# Parses an array indexing expression using an existing array node.
+def parse_index(array_node: int) -> int:
+    expect_token(op_left_bracket)
+
+    index_node = parse_expression()
+
+    expect_token(op_right_bracket)
+
+    return create_node(NODE_INDEX, array_node, index_node)
+
+# Parses direct or pointer member access using an existing object node.
+def parse_member_access(object_node: int) -> int:
+    operator_token = consume_token()
+    member_token = expect_token(other_identifier)
+
+    return create_node(NODE_MEMBER, object_node, member_token, operator_token)
+
+# Parses an identifier and creates its corresponding node.
+def parse_identifier() -> int:
+    name_token = consume_token()
+    return create_node(NODE_IDENTIFIER, name_token)
+
+# Parses a function call using an existing callee node.
+def parse_call(callee: int) -> int:
+    expect_token(op_left_parenthesis)
+    argument_list = NULL_NODE
+    if not check_token(op_right_parenthesis):
+        argument_list = parse_arguments()
+    expect_token(op_right_parenthesis)
+    return create_node(NODE_CALL, callee, argument_list)
+
+# Parses a list of function argument expressions.
+def parse_arguments() -> int:
+    arguments = NULL_NODE
+    while has_token():
+        argument = parse_expression()
+        arguments = append_list(arguments, argument)
+                
+        if not match_token(op_comma):
+            break
+    return arguments
+
+# ERROR HANDLING AND DEBUGGING ------------------------------------------------
+
+# Reports a syntax error at the specified token.
+def parser_error(token: int, error_id: int) -> None:
+    print_string(s_compiler_colon)
+    
+    if error_id == UNEXPECTED_TOKEN:
+        print_string(s_parser_error_unexpected_token)
+
+    if error_id == INVALID_TYPE:
+        print_string(s_parser_error_invalid_type)
+    
+    print_char(ord('\n'))
+    print_string(s_token_colon)
+    print_token(token)
+        
+    print_char(ord('\n'))
+    exit_program(1)
+
+# Prints the contents of an individual lexer token.
+def print_token(token: int) -> None:
+    if token < 0 or token >= token_count:
+        print_string("EOF")
+        return
+
+    type_id = get_token_type(token)
+    length = get_token_length(token)
+    start = get_token_start(token)
+
+    print_string(s_print_token_s1)
+    print_i32(token)
+
+    print_string(s_print_token_s2)
+    print_i32(type_id)
+
+    print_string(s_print_token_s3)
+    print_i32(length)
+
+    print_string(s_print_token_s4)
+    print_i32(start)
+
+    print_string(s_print_token_s5)
+
+    for i in range(length):
+        print_char(get_token_character(token, i))
+
+    print_string(s_print_token_s6)
+
+# Prints the contents of an individual AST node.
+def print_node(node: int) -> None:
+    if node == NULL_NODE:
+        print_string(s_print_node_s1)
+        return
+
+    print_string(s_print_node_s2)
+    print_i32(node)
+
+    print_string(s_print_node_s3)
+    print_i32(get_node_type(node))
+
+    print_string(s_print_node_s4)
+    print_i32(get_node_flags(node))
+
+    print_string(s_print_node_s5)
+    print_i32(get_node_a(node))
+
+    print_string(s_print_node_s6)
+    print_i32(get_node_b(node))
+
+    print_string(s_print_node_s7)
+    print_i32(get_node_c(node))
+
+    print_string(s_print_node_s8)
+
+# Prints indentation based on the current AST depth.
+def print_indent(depth: int) -> None:
+    for i in range(depth):
+        print_char(ord(' '))
+        print_char(ord(' '))
+        print_char(ord(' '))
+        print_char(ord(' '))
+
+# Prints a referenced lexer token at the specified depth.
+def print_ast_token(token: int, depth: int) -> None:
+    print_indent(depth)
+    print_token(token)
+    print_char(ord('\n'))
+
+# Recursively prints the abstract syntax tree.
+def print_ast(node: int, depth: int = 0) -> None:
+    if node == NULL_NODE:
+        return
+
+    type_id = get_node_type(node)
+    a = get_node_a(node)
+    b = get_node_b(node)
+    c = get_node_c(node)
+
+    print_indent(depth)
+    print_node(node)
+    print_char(ord('\n'))
+
+    depth += 1
+
+    if type_id == NODE_PROGRAM:
+        print_ast(a, depth)
+    elif type_id == NODE_LIST:
+        print_ast(a, depth)
+        print_ast(b, depth - 1)
+    elif type_id == NODE_FUNCTION:
+        print_ast_token(a, depth)
+        print_ast(b, depth)
+        print_ast(c, depth)
+    elif type_id == NODE_SIGNATURE:
+        print_ast(a, depth)
+        print_ast(b, depth)
+    elif type_id == NODE_PARAMETER:
+        print_ast(a, depth)
+        print_ast_token(b, depth)
+    elif type_id == NODE_BLOCK:
+        print_ast(a, depth)
+    elif type_id == NODE_VARIABLE:
+        print_ast(a, depth)
+        print_ast_token(b, depth)
+        print_ast(c, depth)
+    elif type_id == NODE_ASSIGNMENT:
+        print_ast(a, depth)
+        print_ast(b, depth)
+        print_ast_token(c, depth)
+    elif type_id == NODE_BINARY:
+        print_ast_token(a, depth)
+        print_ast(b, depth)
+        print_ast(c, depth)
+    elif type_id == NODE_UNARY:
+        print_ast_token(a, depth)
+        print_ast(b, depth)
+    elif type_id == NODE_LITERAL:
+        print_ast_token(a, depth)
+    elif type_id == NODE_IDENTIFIER:
+        print_ast_token(a, depth)
+    elif type_id == NODE_RETURN:
+        print_ast(a, depth)
+    elif type_id == NODE_IF:
+        print_ast(a, depth)
+        print_ast(b, depth)
+        print_ast(c, depth)
+    elif type_id == NODE_WHILE:
+        print_ast(a, depth)
+        print_ast(b, depth)
+    elif type_id == NODE_CALL:
+        print_ast(a, depth)
+        print_ast(b, depth)
+    elif type_id == NODE_TYPE:
+        print_ast_token(a, depth)
+    elif type_id == NODE_INDEX:
+        print_ast(a, depth)
+        print_ast(b, depth)
+    elif type_id == NODE_MEMBER:
+        print_ast(a, depth)
+        print_ast_token(b, depth)
+        print_ast_token(c, depth)
 
 # -----------------------------------------------------------------------------
 # Resolver
 # -----------------------------------------------------------------------------
 def resolve():
     pass
+
 # -----------------------------------------------------------------------------
 # Compiler
 # -----------------------------------------------------------------------------
 def compile():
     pass
+
+# -----------------------------------------------------------------------------
+# Program
+# -----------------------------------------------------------------------------
+
 def main():
     lex()
-    parse()
+    
+    root = parse()
+    print_ast(root)
+
     resolve()
     compile()
 

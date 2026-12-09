@@ -1577,6 +1577,18 @@ Also another issue is that WAL doesn't have structs built into it, so storing th
 
 I was able to finish the lexer fairly easily and started translating it into WAL. I updated WAL to Assembler.1.3 for easier use with define_globals and define_strings. I also found I could have multiple memories defined in the MEMORY section each for its own dedicate purpose (Lexer gets its own memory, parser its own, etc.) making memory a lot easier. The compiler is going to be complicated, but the WAL file is going to be prettier than the Assembler's WAL file.
 
-
 ### Parser
+
+After working on the lexer, the parser seemed a daunting challenge. For example, how would I even store an entire AST (Abstract Syntax Tree) in a memory buffer. After a bit of testing around, I asked ChatGPT to give me an example parser outline without the implementation of any function. It gave me a really nice system to use, by having a bunch of different node objects, but each stored in the same amount of space, 16 bytes. When a node would need to point to another node or token, it would use the node or token's index in the buffer as its "pointer". This was originally very complex once I added everything, but as I started working it became more clear and after a few bug fixes in the end it worked relatively easily. I also created functions to print the AST so I can test the output to what it should be.
+
+Here is an outline of what the parser does:
+- create the Program Node
+- parse declarations (declaring functions / variables)
+- if inside a function, parse the block of code
+- parse statement declarations (function calls, assignments, if statements, etc)
+- In each of these, parse into NODE objects
+- Most likely, parse_expression would be called (conditions, assignments, arguments, etc).
+- Parsing an expression involves keeping track of precendence, so that `4 + 3 * 2` would be parsed as `(4 + (3 * 2))` in the correct order.
+
+After parsing the root PROGRAM node is saved for the next step of the program. The root node holds the entire AST. 
 
