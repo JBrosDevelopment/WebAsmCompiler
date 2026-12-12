@@ -52,6 +52,7 @@ This Project is to folliow the evolution of the Computers from opcode to program
   - [Beginning Work](#beginning-work)
     - [Lexer](#lexer)
     - [Parser](#parser)
+    - [Symbolizer](#symbolizer)
 
 # Setting Up WebAsm
 
@@ -1555,7 +1556,7 @@ I'm going to first before anything outline what is included in the first version
 
 ## Beginning Work
 
-The compiler will have this workflow: Source -> Lexer (Tokens) -> Parser (AST) -> Resolver (AST with Symbols) -> Codegen (C output). I began work in a seperate Compiler.py file, then began translation into `Compiler/compiler.0.0.wal` file.
+The compiler will have this workflow: Source -> Lexer (Tokens) -> Parser (AST) -> Symbolizer (AST with Symbols) -> Codegen (C output). I began work in a seperate Compiler.py file, then began translation into `Compiler/compiler.0.0.wal` file.
 
 ### Lexer
 
@@ -1592,3 +1593,4 @@ Here is an outline of what the parser does:
 
 After parsing the root PROGRAM node is saved for the next step of the program. The root node holds the entire AST. 
 
+### Symbolizer

@@ -1,7 +1,9 @@
-; Compiler 0.0: CLI and runtime scaffold implemented so far
+; Compiler 0.0: CLI, runtime helpers, and Python lexer translation.
+; Parser and code generation remain TODOs.
 
 #l_global 66
 #l_read 64
+#UINT32_MAX 4294967295
 
 define_globals 0 ; start globals at 0 in data memory
     i32 other_builtin_type ; = 1 
@@ -20,7 +22,8 @@ define_globals 0 ; start globals at 0 in data memory
     i32 res_break ; = 16 
     i32 res_continue ; = 17 
     i32 res_struct ; = 18 
-    i32 res_typedef ; = 19 
+    i32 res_typedef ; = 19
+    i32 res_const ; = 20
     i32 op_add ; = 30 ; `+` 
     i32 op_sub ; = 31 ; `-` 
     i32 op_mul ; = 32 ; `*` 
@@ -82,6 +85,11 @@ define_globals 0 ; start globals at 0 in data memory
     i32 IO_COUNT
     i32 OPENED_FD
     i32 stack_length
+
+    ; Lexer buffer state; tokens are { byte type_id, byte length, i32 start }.
+    i32 lexer_stack_pointer
+    i32 lexer_stack_length
+    i32 token_count
 end
 
 ; Declare addresses only; SECTION_DATA below supplies the actual bytes.
@@ -798,8 +806,8 @@ SECTION SECTION_CODE
 
     define_code i32 address ; read_memory
         define_locals none
-        
-        ; if address < 0 or address >= stack_length
+
+        ; if address < 0 or address >= stack_length:
         local.get $address
         i32.const sleb 0
         i32.lt_s
@@ -811,40 +819,57 @@ SECTION SECTION_CODE
         if NO_RETURN
             ; runtime_error(s_memory_out_of_bounds)
             i32.const $s_memory_out_of_bounds
-            i32.load $l_global $m_data uleb 0
             call $f_runtime_error
         end
 
         ; return source_buffer[address]
-        i32.const $address
+        local.get $address
         i32.load8_u $l_read $m_source uleb 0
         return
     code_end
 
     define_code i32 message i32 index ; lexer_error
-        define_locals 
+        define_locals
             i32 line
             i32 column
             i32 position
-        
+
+        ; line = 1
         i32.const sleb 1
         local.set $line
 
+        ; column = 1
         i32.const sleb 1
         local.set $column
 
-        ; while position < index and position < stack_length
-        block NO_RETURN
+        ; position = 0
+        i32.const sleb 0
+        local.set $position
+
+        ; while position < index and position < stack_length:
+        block NO_RETURN @break_loop
             loop NO_RETURN @continue_loop
-                ; if source_buffer[position] == 10     
-                i32.const $position
+                local.get $position
+                local.get $index
+                i32.lt_s
+                local.get $position
+                i32.const $g_stack_length
+                i32.load $l_global $m_data uleb 0
+                i32.lt_s
+                i32.and
+                i32.eqz
+                br_if ^break_loop
+
+                ; if source_buffer[position] == 10:
+                local.get $position
                 i32.load8_u $l_read $m_source uleb 0
                 i32.const sleb 10
                 i32.eq
                 if NO_RETURN
+
                     ; line += 1
-                    i32.const 1
                     local.get $line
+                    i32.const sleb 1
                     i32.add
                     local.set $line
 
@@ -852,43 +877,34 @@ SECTION SECTION_CODE
                     i32.const sleb 1
                     local.set $column
                 else
+
                     ; column += 1
-                    i32.const 1
                     local.get $column
+                    i32.const sleb 1
                     i32.add
                     local.set $column
                 end
 
                 ; position += 1
-                i32.const 1
                 local.get $position
+                i32.const sleb 1
                 i32.add
                 local.set $position
 
-                ; position < index and position < stack_length: then continue
-                local.get $position
-                local.get $index
-                i32.lt_s
-                local.get $position
-                local.get $stack_length
-                i32.lt_s
-                i32.and
-                br_if ^continue
+                br ^continue_loop
             end
         end
-        
+
         ; print_string(s_compiler_colon)
         i32.const $s_compiler_colon
-        i32.load $l_global $m_data uleb 0
         call $f_print_string
-        
+
         ; print_string(message)
         local.get $message
         call $f_print_string
-        
+
         ; print_string(s_at_line)
         i32.const $s_at_line
-        i32.load $l_global $m_data uleb 0
         call $f_print_string
 
         ; print_i32(line)
@@ -897,8 +913,7 @@ SECTION SECTION_CODE
 
         ; print_string(s_comma_column)
         i32.const $s_comma_column
-        i32.load $l_global $m_data uleb 0
-        call $print_string
+        call $f_print_string
 
         ; print_i32(column)
         local.get $column
@@ -910,13 +925,14 @@ SECTION SECTION_CODE
 
         ; exit_program(1)
         i32.const sleb 1
-        call $exit_program
+        call $f_exit_program
     code_end
 
     define_code i32 index ; isWhiteSpace
-        define_locals 
+        define_locals
             i32 char
-        ; if index < 0 or index >= stack_length
+
+        ; if index < 0 or index >= stack_length:
         local.get $index
         i32.const sleb 0
         i32.lt_s
@@ -926,6 +942,7 @@ SECTION SECTION_CODE
         i32.ge_s
         i32.or
         if NO_RETURN
+
             ; return -1
             i32.const sleb -1
             return
@@ -934,233 +951,4069 @@ SECTION SECTION_CODE
         ; char = source_buffer[index]
         local.get $index
         i32.load8_u $l_read $m_source uleb 0
+        local.set $char
 
-        ; return 1 if char == ord(' ') 
-        ;          or char == ord('\n') 
-        ;          or char == ord('\t') 
-        ;          or char == ord('\r')
-        ;          or char == 11
-        ;          or char == 12 else 0
-
+        ; return 1 if char == ord(' ') or char == ord('\n') or char == ord('\t') or (char == ord('\r')) or
+        ; (char == 11) or (char == 12) else 0
         local.get $char
-        i32.const sleb 32 ; space ' '
+        i32.const sleb 32 ; ' '
         i32.eq
         local.get $char
-        i32.const sleb 10 ; newline '\n'
+        i32.const sleb 10 ; '\n'
         i32.eq
         i32.or
         local.get $char
-        i32.const sleb 9 ; tab '\t'
+        i32.const sleb 9 ; '\t'
         i32.eq
         i32.or
         local.get $char
-        i32.const sleb 13 ; carrige-return '\r'
+        i32.const sleb 13 ; '\r'
         i32.eq
         i32.or
         local.get $char
-        i32.const sleb 11 ;vertical tab
+        i32.const sleb 11
         i32.eq
         i32.or
         local.get $char
-        i32.const sleb 12 ; ff
+        i32.const sleb 12
         i32.eq
         i32.or
         if i32
             i32.const sleb 1
-        else 
-            i32 const sleb 0
+        else
+            i32.const sleb 0
         end
         return
     code_end
 
     define_code i32 index ; skipWhiteSpace
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; while isWhiteSpace(index) == 1:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                call $f_isWhiteSpace
+                i32.const sleb 1
+                i32.eq
+                i32.eqz
+                br_if ^break_loop
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; return index
+        local.get $index
+        return
     code_end
 
     define_code i32 index ; isIndexDegit
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if index < 0 or index >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] >= ord('0') and source_buffer[index] <= ord('9') else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii 0
+        i32.ge_s
+        if i32
+            local.get $index
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii 9
+            i32.le_s
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; isAlphabetic
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 char
+
+        ; if index < 0 or index >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; char = source_buffer[index]
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.set $char
+
+        ; return 1 if char >= ord('A') and char <= ord('Z') or (char >= ord('a') and char <= ord('z')) else 0
+        local.get $char
+        i32.const ascii A
+        i32.ge_s
+        local.get $char
+        i32.const ascii Z
+        i32.le_s
+        i32.and
+        local.get $char
+        i32.const ascii a
+        i32.ge_s
+        local.get $char
+        i32.const ascii z
+        i32.le_s
+        i32.and
+        i32.or
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; isIdentifierStart
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if index < 0 or index >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if isAlphabetic(index) or source_buffer[index] == ord('_') else 0
+        local.get $index
+        call $f_isAlphabetic
+        if i32
+            i32.const sleb 1
+        else
+            local.get $index
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii _
+            i32.eq
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; isIdentifierPart
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; return 1 if isIdentifierStart(index) or isIndexDegit(index) else 0
+        local.get $index
+        call $f_isIdentifierStart
+        if i32
+            i32.const sleb 1
+        else
+            local.get $index
+            call $f_isIndexDegit
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; isOperator
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; return getOperator(index) != -1
+        local.get $index
+        call $f_getOperator
+        i32.const sleb -1
+        i32.ne
+        return
     code_end
 
     define_code i32 index i32 capture ; getEndOfCapture
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 char
+
+        ; if index < 0 or index >= stack_length or source_buffer[index] != capture:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        if i32
+            i32.const sleb 1
+        else
+            local.get $index
+            i32.const $g_stack_length
+            i32.load $l_global $m_data uleb 0
+            i32.ge_s
+            if i32
+                i32.const sleb 1
+            else
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $capture
+                i32.ne
+            end
+        end
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; index += 1
+        local.get $index
+        i32.const sleb 1
+        i32.add
+        local.set $index
+
+        ; while index < stack_length:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                i32.const $g_stack_length
+                i32.load $l_global $m_data uleb 0
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; char = source_buffer[index]
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                local.set $char
+
+                ; if char == capture:
+                local.get $char
+                local.get $capture
+                i32.eq
+                if NO_RETURN
+
+                    ; return index
+                    local.get $index
+                    return
+                end
+
+                ; if char == ord('\n') or char == ord('\r'):
+                local.get $char
+                i32.const sleb 10 ; '\n'
+                i32.eq
+                local.get $char
+                i32.const sleb 13 ; '\r'
+                i32.eq
+                i32.or
+                if NO_RETURN
+
+                    ; return -1
+                    i32.const sleb -1
+                    return
+                end
+
+                ; if char == ord('\\'):
+                local.get $char
+                i32.const ascii \
+                i32.eq
+                if NO_RETURN
+
+                    ; index += 1
+                    local.get $index
+                    i32.const sleb 1
+                    i32.add
+                    local.set $index
+
+                    ; if index >= stack_length or source_buffer[index] == ord('\n') or source_buffer[index] == ord('\r'):
+                    local.get $index
+                    i32.const $g_stack_length
+                    i32.load $l_global $m_data uleb 0
+                    i32.ge_s
+                    if i32
+                        i32.const sleb 1
+                    else
+                        local.get $index
+                        i32.load8_u $l_read $m_source uleb 0
+                        i32.const sleb 10 ; '\n'
+                        i32.eq
+                        if i32
+                            i32.const sleb 1
+                        else
+                            local.get $index
+                            i32.load8_u $l_read $m_source uleb 0
+                            i32.const sleb 13 ; '\r'
+                            i32.eq
+                        end
+                    end
+                    if NO_RETURN
+
+                        ; return -1
+                        i32.const sleb -1
+                        return
+                    end
+                end
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; return -1
+        i32.const sleb -1
+        return
     code_end
 
     define_code i32 index ; getEndOfWord
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; while isIdentifierPart(index):
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                call $f_isIdentifierPart
+                i32.eqz
+                br_if ^break_loop
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; return index
+        local.get $index
+        return
     code_end
 
     define_code i32 index ; skipLine
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; while index < stack_length and source_buffer[index] != ord('\n'):
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                i32.const $g_stack_length
+                i32.load $l_global $m_data uleb 0
+                i32.lt_s
+                if i32
+                    local.get $index
+                    i32.load8_u $l_read $m_source uleb 0
+                    i32.const sleb 10 ; '\n'
+                    i32.ne
+                else
+                    i32.const sleb 0
+                end
+                i32.eqz
+                br_if ^break_loop
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; if index < stack_length:
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.lt_s
+        if NO_RETURN
+
+            ; index += 1
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            local.set $index
+        end
+
+        ; return index
+        local.get $index
+        return
     code_end
 
     define_code i32 index ; isComment
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if index < 0 or index + 1 >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 1
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('#'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii #
+        i32.eq
+        if NO_RETURN
+
+            ; return 1
+            i32.const sleb 1
+            return
+        end
+
+        ; if source_buffer[index] != ord('/'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii /
+        i32.ne
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; if source_buffer[index + 1] == ord('/'):
+        local.get $index
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii /
+        i32.eq
+        if NO_RETURN
+
+            ; return 1
+            i32.const sleb 1
+            return
+        end
+
+        ; if source_buffer[index + 1] == ord('*'):
+        local.get $index
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii *
+        i32.eq
+        if NO_RETURN
+
+            ; return 2
+            i32.const sleb 2
+            return
+        end
+
+        ; return 0
+        i32.const sleb 0
+        return
     code_end
 
     define_code i32 index ; skipBlockComment
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 start
+
+        ; start = index
+        local.get $index
+        local.set $start
+
+        ; index += 2
+        local.get $index
+        i32.const sleb 2
+        i32.add
+        local.set $index
+
+        ; while index + 1 < stack_length:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                i64.extend_i32_s
+                i64.const sleb 1
+                i64.add
+                i32.const $g_stack_length
+                i32.load $l_global $m_data uleb 0
+                i64.extend_i32_s
+                i64.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if source_buffer[index] == ord('*') and source_buffer[index + 1] == ord('/'):
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                i32.const ascii *
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 1
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    i32.const ascii /
+                    i32.eq
+                else
+                    i32.const sleb 0
+                end
+                if NO_RETURN
+
+                    ; return index + 2
+                    local.get $index
+                    i32.const sleb 2
+                    i32.add
+                    return
+                end
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; lexer_error(s_unterminated_comment, start)
+        i32.const $s_unterminated_comment
+        local.get $start
+        call $f_lexer_error
+
+        ; return stack_length
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 ; equals2
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 2 or index < 0 or index + 2 > stack_length:
+        local.get $length
+        i32.const sleb 2
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 2
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 ; equals3
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 3 or index < 0 or index + 3 > stack_length:
+        local.get $length
+        i32.const sleb 3
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 3
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 ; equals4
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 4 or index < 0 or index + 4 > stack_length:
+        local.get $length
+        i32.const sleb 4
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 4
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 ; equals5
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 5 or index < 0 or index + 5 > stack_length:
+        local.get $length
+        i32.const sleb 5
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 5
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) and (source_buffer[index + 4] == c5) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                    if i32
+                        local.get $index
+                        i32.const sleb 4
+                        i32.add
+                        i32.load8_u $l_read $m_source uleb 0
+                        local.get $c5
+                        i32.eq
+                    else
+                        i32.const sleb 0
+                    end
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 ; equals6
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 6 or index < 0 or index + 6 > stack_length:
+        local.get $length
+        i32.const sleb 6
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 6
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) and (source_buffer[index + 4] == c5) and
+        ; (source_buffer[index + 5] == c6) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                    if i32
+                        local.get $index
+                        i32.const sleb 4
+                        i32.add
+                        i32.load8_u $l_read $m_source uleb 0
+                        local.get $c5
+                        i32.eq
+                        if i32
+                            local.get $index
+                            i32.const sleb 5
+                            i32.add
+                            i32.load8_u $l_read $m_source uleb 0
+                            local.get $c6
+                            i32.eq
+                        else
+                            i32.const sleb 0
+                        end
+                    else
+                        i32.const sleb 0
+                    end
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 ; equals7
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 7 or index < 0 or index + 7 > stack_length:
+        local.get $length
+        i32.const sleb 7
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 7
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) and (source_buffer[index + 4] == c5) and
+        ; (source_buffer[index + 5] == c6) and (source_buffer[index + 6] == c7) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                    if i32
+                        local.get $index
+                        i32.const sleb 4
+                        i32.add
+                        i32.load8_u $l_read $m_source uleb 0
+                        local.get $c5
+                        i32.eq
+                        if i32
+                            local.get $index
+                            i32.const sleb 5
+                            i32.add
+                            i32.load8_u $l_read $m_source uleb 0
+                            local.get $c6
+                            i32.eq
+                            if i32
+                                local.get $index
+                                i32.const sleb 6
+                                i32.add
+                                i32.load8_u $l_read $m_source uleb 0
+                                local.get $c7
+                                i32.eq
+                            else
+                                i32.const sleb 0
+                            end
+                        else
+                            i32.const sleb 0
+                        end
+                    else
+                        i32.const sleb 0
+                    end
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 i32 c8 ; equals8
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 8 or index < 0 or index + 8 > stack_length:
+        local.get $length
+        i32.const sleb 8
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 8
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) and (source_buffer[index + 4] == c5) and
+        ; (source_buffer[index + 5] == c6) and (source_buffer[index + 6] == c7) and (source_buffer[index + 7]
+        ; == c8) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                    if i32
+                        local.get $index
+                        i32.const sleb 4
+                        i32.add
+                        i32.load8_u $l_read $m_source uleb 0
+                        local.get $c5
+                        i32.eq
+                        if i32
+                            local.get $index
+                            i32.const sleb 5
+                            i32.add
+                            i32.load8_u $l_read $m_source uleb 0
+                            local.get $c6
+                            i32.eq
+                            if i32
+                                local.get $index
+                                i32.const sleb 6
+                                i32.add
+                                i32.load8_u $l_read $m_source uleb 0
+                                local.get $c7
+                                i32.eq
+                                if i32
+                                    local.get $index
+                                    i32.const sleb 7
+                                    i32.add
+                                    i32.load8_u $l_read $m_source uleb 0
+                                    local.get $c8
+                                    i32.eq
+                                else
+                                    i32.const sleb 0
+                                end
+                            else
+                                i32.const sleb 0
+                            end
+                        else
+                            i32.const sleb 0
+                        end
+                    else
+                        i32.const sleb 0
+                    end
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 i32 c8 i32 c9 ; equals9
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 9 or index < 0 or index + 9 > stack_length:
+        local.get $length
+        i32.const sleb 9
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 9
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) and (source_buffer[index + 4] == c5) and
+        ; (source_buffer[index + 5] == c6) and (source_buffer[index + 6] == c7) and (source_buffer[index + 7]
+        ; == c8) and (source_buffer[index + 8] == c9) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                    if i32
+                        local.get $index
+                        i32.const sleb 4
+                        i32.add
+                        i32.load8_u $l_read $m_source uleb 0
+                        local.get $c5
+                        i32.eq
+                        if i32
+                            local.get $index
+                            i32.const sleb 5
+                            i32.add
+                            i32.load8_u $l_read $m_source uleb 0
+                            local.get $c6
+                            i32.eq
+                            if i32
+                                local.get $index
+                                i32.const sleb 6
+                                i32.add
+                                i32.load8_u $l_read $m_source uleb 0
+                                local.get $c7
+                                i32.eq
+                                if i32
+                                    local.get $index
+                                    i32.const sleb 7
+                                    i32.add
+                                    i32.load8_u $l_read $m_source uleb 0
+                                    local.get $c8
+                                    i32.eq
+                                    if i32
+                                        local.get $index
+                                        i32.const sleb 8
+                                        i32.add
+                                        i32.load8_u $l_read $m_source uleb 0
+                                        local.get $c9
+                                        i32.eq
+                                    else
+                                        i32.const sleb 0
+                                    end
+                                else
+                                    i32.const sleb 0
+                                end
+                            else
+                                i32.const sleb 0
+                            end
+                        else
+                            i32.const sleb 0
+                        end
+                    else
+                        i32.const sleb 0
+                    end
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index i32 length i32 c1 i32 c2 i32 c3 i32 c4 i32 c5 i32 c6 i32 c7 i32 c8 i32 c9 i32 c10 ; equals10
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if length != 10 or index < 0 or index + 10 > stack_length:
+        local.get $length
+        i32.const sleb 10
+        i32.ne
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 10
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and (source_buffer[index +
+        ; 2] == c3) and (source_buffer[index + 3] == c4) and (source_buffer[index + 4] == c5) and
+        ; (source_buffer[index + 5] == c6) and (source_buffer[index + 6] == c7) and (source_buffer[index + 7]
+        ; == c8) and (source_buffer[index + 8] == c9) and (source_buffer[index + 9] == c10) else 0
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.get $c1
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            local.get $c2
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 2
+                i32.add
+                i32.load8_u $l_read $m_source uleb 0
+                local.get $c3
+                i32.eq
+                if i32
+                    local.get $index
+                    i32.const sleb 3
+                    i32.add
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.get $c4
+                    i32.eq
+                    if i32
+                        local.get $index
+                        i32.const sleb 4
+                        i32.add
+                        i32.load8_u $l_read $m_source uleb 0
+                        local.get $c5
+                        i32.eq
+                        if i32
+                            local.get $index
+                            i32.const sleb 5
+                            i32.add
+                            i32.load8_u $l_read $m_source uleb 0
+                            local.get $c6
+                            i32.eq
+                            if i32
+                                local.get $index
+                                i32.const sleb 6
+                                i32.add
+                                i32.load8_u $l_read $m_source uleb 0
+                                local.get $c7
+                                i32.eq
+                                if i32
+                                    local.get $index
+                                    i32.const sleb 7
+                                    i32.add
+                                    i32.load8_u $l_read $m_source uleb 0
+                                    local.get $c8
+                                    i32.eq
+                                    if i32
+                                        local.get $index
+                                        i32.const sleb 8
+                                        i32.add
+                                        i32.load8_u $l_read $m_source uleb 0
+                                        local.get $c9
+                                        i32.eq
+                                        if i32
+                                            local.get $index
+                                            i32.const sleb 9
+                                            i32.add
+                                            i32.load8_u $l_read $m_source uleb 0
+                                            local.get $c10
+                                            i32.eq
+                                        else
+                                            i32.const sleb 0
+                                        end
+                                    else
+                                        i32.const sleb 0
+                                    end
+                                else
+                                    i32.const sleb 0
+                                end
+                            else
+                                i32.const sleb 0
+                            end
+                        else
+                            i32.const sleb 0
+                        end
+                    else
+                        i32.const sleb 0
+                    end
+                else
+                    i32.const sleb 0
+                end
+            else
+                i32.const sleb 0
+            end
+        else
+            i32.const sleb 0
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 value ; update_lexer_stack_pointer
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if value < 0 or value > lexer_stack_length:
+        local.get $value
+        i32.const sleb 0
+        i32.lt_s
+        local.get $value
+        i32.const $g_lexer_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_lexer_stack_limit)
+            i32.const $s_lexer_stack_limit
+            call $f_runtime_error
+        end
+
+        ; lexer_stack_pointer = value
+        i32.const $g_lexer_stack_pointer
+        local.get $value
+        i32.store $l_global $m_data uleb 0
     code_end
 
     define_code i32 increment ; increment_lexer_stack_pointer
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; update_lexer_stack_pointer(lexer_stack_pointer + increment)
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        local.get $increment
+        i32.add
+        call $f_update_lexer_stack_pointer
     code_end
 
     define_code i32 value ; write_to_lexer_stack
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if lexer_stack_pointer < 0 or lexer_stack_pointer >= lexer_stack_length:
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const sleb 0
+        i32.lt_s
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $g_lexer_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_lexer_stack_limit)
+            i32.const $s_lexer_stack_limit
+            call $f_runtime_error
+        end
+
+        ; if value < 0 or value > 255:
+        local.get $value
+        i32.const sleb 0
+        i32.lt_s
+        local.get $value
+        i32.const sleb 255
+        i32.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_invalid_token)
+            i32.const $s_invalid_token
+            call $f_runtime_error
+        end
+
+        ; lexer_buffer[lexer_stack_pointer] = value
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        local.get $value
+        i32.store8 $l_read $m_lexer uleb 0
+
+        ; increment_lexer_stack_pointer(1)
+        i32.const sleb 1
+        call $f_increment_lexer_stack_pointer
     code_end
 
     define_code i32 address ; read_lexer_stack_i32
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if address < 0 or address + 4 > lexer_stack_pointer:
+        local.get $address
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i64.extend_i32_s
+        i64.const sleb 4
+        i64.add
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_lexer_stack_limit)
+            i32.const $s_lexer_stack_limit
+            call $f_runtime_error
+        end
+
+        ; return lexer_buffer[address] + (lexer_buffer[address + 1] << 8) + (lexer_buffer[address + 2] << 16)
+        ; + (lexer_buffer[address + 3] << 24)
+        local.get $address
+        i32.load8_u $l_read $m_lexer uleb 0
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_lexer uleb 0
+        i32.const sleb 8
+        i32.shl
+        i32.add
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.load8_u $l_read $m_lexer uleb 0
+        i32.const sleb 16
+        i32.shl
+        i32.add
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.load8_u $l_read $m_lexer uleb 0
+        i32.const sleb 24
+        i32.shl
+        i32.add
+        return
     code_end
 
     define_code i32 address i32 value ; write_lexer_stack_i32
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if address != lexer_stack_pointer or address < 0 or address + 4 > lexer_stack_length:
+        local.get $address
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.ne
+        local.get $address
+        i32.const sleb 0
+        i32.lt_s
+        i32.or
+        local.get $address
+        i64.extend_i32_s
+        i64.const sleb 4
+        i64.add
+        i32.const $g_lexer_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_lexer_stack_limit)
+            i32.const $s_lexer_stack_limit
+            call $f_runtime_error
+        end
+
+        ; if value < 0 or value > 4294967295:
+        local.get $value
+        i32.const sleb 0
+        i32.lt_s
+        local.get $value
+        i64.extend_i32_s
+        i64.const $UINT32_MAX
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_memory_out_of_bounds)
+            i32.const $s_memory_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; lexer_buffer[address] = value & 255
+        local.get $address
+        local.get $value
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_lexer uleb 0
+
+        ; lexer_buffer[address + 1] = value >> 8 & 255
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        local.get $value
+        i32.const sleb 8
+        i32.shr_s
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_lexer uleb 0
+
+        ; lexer_buffer[address + 2] = value >> 16 & 255
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        local.get $value
+        i32.const sleb 16
+        i32.shr_s
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_lexer uleb 0
+
+        ; lexer_buffer[address + 3] = value >> 24 & 255
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        local.get $value
+        i32.const sleb 24
+        i32.shr_s
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_lexer uleb 0
+
+        ; increment_lexer_stack_pointer(4)
+        i32.const sleb 4
+        call $f_increment_lexer_stack_pointer
     code_end
 
     define_code i32 type_id i32 length i32 start ; write_token
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if type_id <= 0 or type_id > 255 or length <= 0:
+        local.get $type_id
+        i32.const sleb 0
+        i32.le_s
+        local.get $type_id
+        i32.const sleb 255
+        i32.gt_s
+        i32.or
+        local.get $length
+        i32.const sleb 0
+        i32.le_s
+        i32.or
+        if NO_RETURN
+
+            ; lexer_error(s_invalid_token, start)
+            i32.const $s_invalid_token
+            local.get $start
+            call $f_lexer_error
+        end
+
+        ; if length > 255:
+        local.get $length
+        i32.const sleb 255
+        i32.gt_s
+        if NO_RETURN
+
+            ; lexer_error(s_token_length_limit, start)
+            i32.const $s_token_length_limit
+            local.get $start
+            call $f_lexer_error
+        end
+
+        ; if start < 0 or start + length > stack_length or start > 4294967295:
+        local.get $start
+        i32.const sleb 0
+        i32.lt_s
+        local.get $start
+        i64.extend_i32_s
+        local.get $length
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        local.get $start
+        i64.extend_i32_s
+        i64.const $UINT32_MAX
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; runtime_error(s_memory_out_of_bounds)
+            i32.const $s_memory_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; if lexer_stack_pointer + 6 > lexer_stack_length:
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.const sleb 6
+        i64.add
+        i32.const $g_lexer_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        if NO_RETURN
+
+            ; lexer_error(s_lexer_stack_limit, start)
+            i32.const $s_lexer_stack_limit
+            local.get $start
+            call $f_lexer_error
+        end
+
+        ; token_count += 1
+        i32.const $g_token_count
+        i32.const $g_token_count
+        i32.load $l_global $m_data uleb 0
+        i32.const sleb 1
+        i32.add
+        i32.store $l_global $m_data uleb 0
+
+        ; write_to_lexer_stack(type_id)
+        local.get $type_id
+        call $f_write_to_lexer_stack
+
+        ; write_to_lexer_stack(length)
+        local.get $length
+        call $f_write_to_lexer_stack
+
+        ; write_lexer_stack_i32(lexer_stack_pointer, start)
+        i32.const $g_lexer_stack_pointer
+        i32.load $l_global $m_data uleb 0
+        local.get $start
+        call $f_write_lexer_stack_i32
     code_end
 
     define_code i32 index i32 length ; isKeyword
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if equals6(index, length, ord('e'), ord('x'), ord('p'), ord('o'), ord('r'), ord('t')):
+        local.get $index
+        local.get $length
+        i32.const ascii e
+        i32.const ascii x
+        i32.const ascii p
+        i32.const ascii o
+        i32.const ascii r
+        i32.const ascii t
+        call $f_equals6
+        if NO_RETURN
+
+            ; return res_export
+            i32.const $g_res_export
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals6(index, length, ord('i'), ord('m'), ord('p'), ord('o'), ord('r'), ord('t')):
+        local.get $index
+        local.get $length
+        i32.const ascii i
+        i32.const ascii m
+        i32.const ascii p
+        i32.const ascii o
+        i32.const ascii r
+        i32.const ascii t
+        call $f_equals6
+        if NO_RETURN
+
+            ; return res_import
+            i32.const $g_res_import
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals2(index, length, ord('i'), ord('f')):
+        local.get $index
+        local.get $length
+        i32.const ascii i
+        i32.const ascii f
+        call $f_equals2
+        if NO_RETURN
+
+            ; return res_if
+            i32.const $g_res_if
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals4(index, length, ord('e'), ord('l'), ord('s'), ord('e')):
+        local.get $index
+        local.get $length
+        i32.const ascii e
+        i32.const ascii l
+        i32.const ascii s
+        i32.const ascii e
+        call $f_equals4
+        if NO_RETURN
+
+            ; return res_else
+            i32.const $g_res_else
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals5(index, length, ord('w'), ord('h'), ord('i'), ord('l'), ord('e')):
+        local.get $index
+        local.get $length
+        i32.const ascii w
+        i32.const ascii h
+        i32.const ascii i
+        i32.const ascii l
+        i32.const ascii e
+        call $f_equals5
+        if NO_RETURN
+
+            ; return res_while
+            i32.const $g_res_while
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals6(index, length, ord('r'), ord('e'), ord('t'), ord('u'), ord('r'), ord('n')):
+        local.get $index
+        local.get $length
+        i32.const ascii r
+        i32.const ascii e
+        i32.const ascii t
+        i32.const ascii u
+        i32.const ascii r
+        i32.const ascii n
+        call $f_equals6
+        if NO_RETURN
+
+            ; return res_return
+            i32.const $g_res_return
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals5(index, length, ord('b'), ord('r'), ord('e'), ord('a'), ord('k')):
+        local.get $index
+        local.get $length
+        i32.const ascii b
+        i32.const ascii r
+        i32.const ascii e
+        i32.const ascii a
+        i32.const ascii k
+        call $f_equals5
+        if NO_RETURN
+
+            ; return res_break
+            i32.const $g_res_break
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals8(index, length, ord('c'), ord('o'), ord('n'), ord('t'), ord('i'), ord('n'), ord('u'),
+        ; ord('e')):
+        local.get $index
+        local.get $length
+        i32.const ascii c
+        i32.const ascii o
+        i32.const ascii n
+        i32.const ascii t
+        i32.const ascii i
+        i32.const ascii n
+        i32.const ascii u
+        i32.const ascii e
+        call $f_equals8
+        if NO_RETURN
+
+            ; return res_continue
+            i32.const $g_res_continue
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals6(index, length, ord('s'), ord('t'), ord('r'), ord('u'), ord('c'), ord('t')):
+        local.get $index
+        local.get $length
+        i32.const ascii s
+        i32.const ascii t
+        i32.const ascii r
+        i32.const ascii u
+        i32.const ascii c
+        i32.const ascii t
+        call $f_equals6
+        if NO_RETURN
+
+            ; return res_struct
+            i32.const $g_res_struct
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals7(index, length, ord('t'), ord('y'), ord('p'), ord('e'), ord('d'), ord('e'), ord('f')):
+        local.get $index
+        local.get $length
+        i32.const ascii t
+        i32.const ascii y
+        i32.const ascii p
+        i32.const ascii e
+        i32.const ascii d
+        i32.const ascii e
+        i32.const ascii f
+        call $f_equals7
+        if NO_RETURN
+
+            ; return res_typedef
+            i32.const $g_res_typedef
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals5(index, length, ord('c'), ord('o'), ord('n'), ord('s'), ord('t')):
+        local.get $index
+        local.get $length
+        i32.const ascii c
+        i32.const ascii o
+        i32.const ascii n
+        i32.const ascii s
+        i32.const ascii t
+        call $f_equals5
+        if NO_RETURN
+
+            ; return res_const
+            i32.const $g_res_const
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; return -1
+        i32.const sleb -1
+        return
     code_end
 
     define_code i32 index i32 length ; isType
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if equals4(index, length, ord('c'), ord('h'), ord('a'), ord('r')):
+        local.get $index
+        local.get $length
+        i32.const ascii c
+        i32.const ascii h
+        i32.const ascii a
+        i32.const ascii r
+        call $f_equals4
+        if NO_RETURN
+
+            ; return other_builtin_type
+            i32.const $g_other_builtin_type
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals4(index, length, ord('v'), ord('o'), ord('i'), ord('d')):
+        local.get $index
+        local.get $length
+        i32.const ascii v
+        i32.const ascii o
+        i32.const ascii i
+        i32.const ascii d
+        call $f_equals4
+        if NO_RETURN
+
+            ; return other_builtin_type
+            i32.const $g_other_builtin_type
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals5(index, length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
+        local.get $index
+        local.get $length
+        i32.const ascii f
+        i32.const ascii l
+        i32.const ascii o
+        i32.const ascii a
+        i32.const ascii t
+        call $f_equals5
+        if NO_RETURN
+
+            ; return other_builtin_type
+            i32.const $g_other_builtin_type
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals6(index, length, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
+        local.get $index
+        local.get $length
+        i32.const ascii d
+        i32.const ascii o
+        i32.const ascii u
+        i32.const ascii b
+        i32.const ascii l
+        i32.const ascii e
+        call $f_equals6
+        if NO_RETURN
+
+            ; return other_builtin_type
+            i32.const $g_other_builtin_type
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals3(index, length, ord('i'), ord('n'), ord('t')):
+        local.get $index
+        local.get $length
+        i32.const ascii i
+        i32.const ascii n
+        i32.const ascii t
+        call $f_equals3
+        if NO_RETURN
+
+            ; return other_builtin_type
+            i32.const $g_other_builtin_type
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if equals4(index, length, ord('l'), ord('o'), ord('n'), ord('g')):
+        local.get $index
+        local.get $length
+        i32.const ascii l
+        i32.const ascii o
+        i32.const ascii n
+        i32.const ascii g
+        call $f_equals4
+        if NO_RETURN
+
+            ; return other_builtin_type
+            i32.const $g_other_builtin_type
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; return -1
+        i32.const sleb -1
+        return
     code_end
 
     define_code i32 index ; getDoubleOperator
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if index < 0 or index + 1 >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i64.extend_i32_s
+        i64.const sleb 1
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; if source_buffer[index] == ord('=') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii =
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_eq
+            i32.const $g_op_eq
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('+') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii +
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_add_assign
+            i32.const $g_op_add_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('-') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii -
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_sub_assign
+            i32.const $g_op_sub_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('*') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii *
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_mul_assign
+            i32.const $g_op_mul_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('/') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii /
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_div_assign
+            i32.const $g_op_div_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('%') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii %
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_mod_assign
+            i32.const $g_op_mod_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('&') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii &
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_bitwise_and_assign
+            i32.const $g_op_bitwise_and_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('|') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii |
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_bitwise_or_assign
+            i32.const $g_op_bitwise_or_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('^') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ^
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_bitwise_xor_assign
+            i32.const $g_op_bitwise_xor_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('<') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii <
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_lte
+            i32.const $g_op_lte
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('>') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii >
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_gte
+            i32.const $g_op_gte
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('!') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii !
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_neq
+            i32.const $g_op_neq
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('>') and source_buffer[index + 1] == ord('>'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii >
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii >
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_shr
+            i32.const $g_op_shr
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('<') and source_buffer[index + 1] == ord('<'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii <
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii <
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_shl
+            i32.const $g_op_shl
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('&') and source_buffer[index + 1] == ord('&'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii &
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii &
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_logical_and
+            i32.const $g_op_logical_and
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('|') and source_buffer[index + 1] == ord('|'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii |
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii |
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_logical_or
+            i32.const $g_op_logical_or
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('+') and source_buffer[index + 1] == ord('+'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii +
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii +
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_increment
+            i32.const $g_op_increment
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('-') and source_buffer[index + 1] == ord('-'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii -
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii -
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_decrement
+            i32.const $g_op_decrement
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('~') and source_buffer[index + 1] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ~
+        i32.eq
+        if i32
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii =
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; return op_bitwise_not_assign
+            i32.const $g_op_bitwise_not_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; return -1
+        i32.const sleb -1
+        return
     code_end
 
     define_code i32 index ; getOperator
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 double
+
+        ; if index < 0 or index >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; double = getDoubleOperator(index)
+        local.get $index
+        call $f_getDoubleOperator
+        local.set $double
+
+        ; if double != -1:
+        local.get $double
+        i32.const sleb -1
+        i32.ne
+        if NO_RETURN
+
+            ; return double
+            local.get $double
+            return
+        end
+
+        ; if source_buffer[index] == ord('-'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii -
+        i32.eq
+        if NO_RETURN
+
+            ; return op_sub
+            i32.const $g_op_sub
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('='):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii =
+        i32.eq
+        if NO_RETURN
+
+            ; return op_assign
+            i32.const $g_op_assign
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('+'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii +
+        i32.eq
+        if NO_RETURN
+
+            ; return op_add
+            i32.const $g_op_add
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('['):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii [
+        i32.eq
+        if NO_RETURN
+
+            ; return op_left_bracket
+            i32.const $g_op_left_bracket
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord(']'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ]
+        i32.eq
+        if NO_RETURN
+
+            ; return op_right_bracket
+            i32.const $g_op_right_bracket
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('{'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii {
+        i32.eq
+        if NO_RETURN
+
+            ; return op_left_brace
+            i32.const $g_op_left_brace
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('}'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii }
+        i32.eq
+        if NO_RETURN
+
+            ; return op_right_brace
+            i32.const $g_op_right_brace
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('|'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii |
+        i32.eq
+        if NO_RETURN
+
+            ; return op_bitwise_or
+            i32.const $g_op_bitwise_or
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('\\'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii \
+        i32.eq
+        if NO_RETURN
+
+            ; return op_back_slash
+            i32.const $g_op_back_slash
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord(';'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ;
+        i32.eq
+        if NO_RETURN
+
+            ; return op_semicolon
+            i32.const $g_op_semicolon
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord(':'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii :
+        i32.eq
+        if NO_RETURN
+
+            ; return op_colon
+            i32.const $g_op_colon
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord("'"):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii '
+        i32.eq
+        if NO_RETURN
+
+            ; return op_single_quote
+            i32.const $g_op_single_quote
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('"'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii "
+        i32.eq
+        if NO_RETURN
+
+            ; return op_double_quote
+            i32.const $g_op_double_quote
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord(','):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ,
+        i32.eq
+        if NO_RETURN
+
+            ; return op_comma
+            i32.const $g_op_comma
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('<'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii <
+        i32.eq
+        if NO_RETURN
+
+            ; return op_lt
+            i32.const $g_op_lt
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('.'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii .
+        i32.eq
+        if NO_RETURN
+
+            ; return op_dot
+            i32.const $g_op_dot
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('>'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii >
+        i32.eq
+        if NO_RETURN
+
+            ; return op_gt
+            i32.const $g_op_gt
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('/'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii /
+        i32.eq
+        if NO_RETURN
+
+            ; return op_div
+            i32.const $g_op_div
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('?'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ?
+        i32.eq
+        if NO_RETURN
+
+            ; return op_question_mark
+            i32.const $g_op_question_mark
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('!'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii !
+        i32.eq
+        if NO_RETURN
+
+            ; return op_logical_not
+            i32.const $g_op_logical_not
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('@'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii @
+        i32.eq
+        if NO_RETURN
+
+            ; return op_at
+            i32.const $g_op_at
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('#'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii #
+        i32.eq
+        if NO_RETURN
+
+            ; return op_hashtag
+            i32.const $g_op_hashtag
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('$'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii $
+        i32.eq
+        if NO_RETURN
+
+            ; return op_dollar
+            i32.const $g_op_dollar
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('%'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii %
+        i32.eq
+        if NO_RETURN
+
+            ; return op_mod
+            i32.const $g_op_mod
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('^'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ^
+        i32.eq
+        if NO_RETURN
+
+            ; return op_bitwise_xor
+            i32.const $g_op_bitwise_xor
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('&'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii &
+        i32.eq
+        if NO_RETURN
+
+            ; return op_bitwise_and
+            i32.const $g_op_bitwise_and
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('*'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii *
+        i32.eq
+        if NO_RETURN
+
+            ; return op_mul
+            i32.const $g_op_mul
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('('):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii (
+        i32.eq
+        if NO_RETURN
+
+            ; return op_left_parenthesis
+            i32.const $g_op_left_parenthesis
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord(')'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii )
+        i32.eq
+        if NO_RETURN
+
+            ; return op_right_parenthesis
+            i32.const $g_op_right_parenthesis
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('`'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii `
+        i32.eq
+        if NO_RETURN
+
+            ; return op_backtick
+            i32.const $g_op_backtick
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if source_buffer[index] == ord('~'):
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        i32.const ascii ~
+        i32.eq
+        if NO_RETURN
+
+            ; return op_bitwise_not
+            i32.const $g_op_bitwise_not
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; return -1
+        i32.const sleb -1
+        return
+
+        hex 00 ; unreachable: all Python paths above return a value
     code_end
 
     define_code i32 index i32 length ; isValidIdentifier
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 end
+
+        ; if index < 0 or length <= 0 or index + length > stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $length
+        i32.const sleb 0
+        i32.le_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        local.get $length
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; if not isIdentifierStart(index):
+        local.get $index
+        call $f_isIdentifierStart
+        i32.eqz
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; end = index + length
+        local.get $index
+        local.get $length
+        i32.add
+        local.set $end
+
+        ; index += 1
+        local.get $index
+        i32.const sleb 1
+        i32.add
+        local.set $index
+
+        ; while index < end:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                local.get $end
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if not isIdentifierPart(index):
+                local.get $index
+                call $f_isIdentifierPart
+                i32.eqz
+                if NO_RETURN
+
+                    ; return -1
+                    i32.const sleb -1
+                    return
+                end
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; return other_identifier
+        i32.const $g_other_identifier
+        i32.load $l_global $m_data uleb 0
+        return
     code_end
 
     define_code i32 index ; isNumberStart
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; if index < 0 or index >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; return 1 if isIndexDegit(index) or (source_buffer[index] == 46 and isIndexDegit(index + 1)) else 0
+        local.get $index
+        call $f_isIndexDegit
+        if i32
+            i32.const sleb 1
+        else
+            local.get $index
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii .
+            i32.eq
+            if i32
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                call $f_isIndexDegit
+            else
+                i32.const sleb 0
+            end
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; captureNumber
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 start
+
+        ; start = index
+        local.get $index
+        local.set $start
+
+        ; while isIndexDegit(index):
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                call $f_isIndexDegit
+                i32.eqz
+                br_if ^break_loop
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; if index < stack_length and source_buffer[index] == 46:
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.lt_s
+        if i32
+            local.get $index
+            i32.load8_u $l_read $m_source uleb 0
+            i32.const ascii .
+            i32.eq
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; index += 1
+            local.get $index
+            i32.const sleb 1
+            i32.add
+            local.set $index
+
+            ; while isIndexDegit(index):
+            block NO_RETURN @break_loop_2
+                loop NO_RETURN @continue_loop_2
+                    local.get $index
+                    call $f_isIndexDegit
+                    i32.eqz
+                    br_if ^break_loop_2
+
+                    ; index += 1
+                    local.get $index
+                    i32.const sleb 1
+                    i32.add
+                    local.set $index
+
+                    br ^continue_loop_2
+                end
+            end
+        end
+
+        ; if index < stack_length and (isIdentifierStart(index) or source_buffer[index] == 46):
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.lt_s
+        if i32
+            local.get $index
+            call $f_isIdentifierStart
+            if i32
+                i32.const sleb 1
+            else
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                i32.const ascii .
+                i32.eq
+            end
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+
+            ; lexer_error(s_invalid_number, start)
+            i32.const $s_invalid_number
+            local.get $start
+            call $f_lexer_error
+        end
+
+        ; return index
+        local.get $index
+        return
     code_end
 
     define_code i32 index i32 length ; isNumber
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 found_decimal
+            i32 found_digit
+            i32 end
+
+        ; if index < 0 or length <= 0 or index + length > stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $length
+        i32.const sleb 0
+        i32.le_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        local.get $length
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; found_decimal = 0
+        i32.const sleb 0
+        local.set $found_decimal
+
+        ; found_digit = 0
+        i32.const sleb 0
+        local.set $found_digit
+
+        ; end = index + length
+        local.get $index
+        local.get $length
+        i32.add
+        local.set $end
+
+        ; while index < end:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                local.get $end
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if source_buffer[index] == 46:
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                i32.const ascii .
+                i32.eq
+                if NO_RETURN
+
+                    ; if found_decimal:
+                    local.get $found_decimal
+                    if NO_RETURN
+
+                        ; return -1
+                        i32.const sleb -1
+                        return
+                    end
+
+                    ; found_decimal = 1
+                    i32.const sleb 1
+                    local.set $found_decimal
+                else
+
+                    ; if isIndexDegit(index):
+                    local.get $index
+                    call $f_isIndexDegit
+                    if NO_RETURN
+
+                        ; found_digit = 1
+                        i32.const sleb 1
+                        local.set $found_digit
+                    else
+
+                        ; return -1
+                        i32.const sleb -1
+                        return
+                    end
+                end
+
+                ; index += 1
+                local.get $index
+                i32.const sleb 1
+                i32.add
+                local.set $index
+
+                br ^continue_loop
+            end
+        end
+
+        ; if not found_digit:
+        local.get $found_digit
+        i32.eqz
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; return other_decimal if found_decimal else other_unsigned_integer
+        local.get $found_decimal
+        if i32
+            i32.const $g_other_decimal
+            i32.load $l_global $m_data uleb 0
+        else
+            i32.const $g_other_unsigned_integer
+            i32.load $l_global $m_data uleb 0
+        end
+        return
     code_end
 
     define_code i32 index ; isHexDigit
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 char
+
+        ; if index < 0 or index >= stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $index
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+
+            ; return 0
+            i32.const sleb 0
+            return
+        end
+
+        ; char = source_buffer[index]
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.set $char
+
+        ; return 1 if isIndexDegit(index) or (char >= ord('A') and char <= ord('F')) or (char >= 97 and char
+        ; <= 102) else 0
+        local.get $index
+        call $f_isIndexDegit
+        if i32
+            i32.const sleb 1
+        else
+            local.get $char
+            i32.const ascii A
+            i32.ge_s
+            local.get $char
+            i32.const ascii F
+            i32.le_s
+            i32.and
+            local.get $char
+            i32.const ascii a
+            i32.ge_s
+            local.get $char
+            i32.const ascii f
+            i32.le_s
+            i32.and
+            i32.or
+        end
+        if i32
+            i32.const sleb 1
+        else
+            i32.const sleb 0
+        end
+        return
     code_end
 
     define_code i32 start i32 end i32 capture ; validateLiteral
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 index
+            i32 character_count
+            i32 escape_start
+            i32 char
+            i32 count
+
+        ; index = start + 1
+        local.get $start
+        i32.const sleb 1
+        i32.add
+        local.set $index
+
+        ; character_count = 0
+        i32.const sleb 0
+        local.set $character_count
+
+        ; while index < end:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                local.get $end
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if source_buffer[index] == 92:
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                i32.const ascii \
+                i32.eq
+                if NO_RETURN
+
+                    ; escape_start = index
+                    local.get $index
+                    local.set $escape_start
+
+                    ; index += 1
+                    local.get $index
+                    i32.const sleb 1
+                    i32.add
+                    local.set $index
+
+                    ; if index >= end:
+                    local.get $index
+                    local.get $end
+                    i32.ge_s
+                    if NO_RETURN
+
+                        ; lexer_error(s_invalid_escape, escape_start)
+                        i32.const $s_invalid_escape
+                        local.get $escape_start
+                        call $f_lexer_error
+                    end
+
+                    ; char = source_buffer[index]
+                    local.get $index
+                    i32.load8_u $l_read $m_source uleb 0
+                    local.set $char
+
+                    ; if char == 120:
+                    local.get $char
+                    i32.const ascii x
+                    i32.eq
+                    if NO_RETURN
+
+                        ; index += 1
+                        local.get $index
+                        i32.const sleb 1
+                        i32.add
+                        local.set $index
+
+                        ; if index >= end or not isHexDigit(index):
+                        local.get $index
+                        local.get $end
+                        i32.ge_s
+                        if i32
+                            i32.const sleb 1
+                        else
+                            local.get $index
+                            call $f_isHexDigit
+                            i32.eqz
+                        end
+                        if NO_RETURN
+
+                            ; lexer_error(s_invalid_escape, escape_start)
+                            i32.const $s_invalid_escape
+                            local.get $escape_start
+                            call $f_lexer_error
+                        end
+
+                        ; while index < end and isHexDigit(index):
+                        block NO_RETURN @break_loop_2
+                            loop NO_RETURN @continue_loop_2
+                                local.get $index
+                                local.get $end
+                                i32.lt_s
+                                if i32
+                                    local.get $index
+                                    call $f_isHexDigit
+                                else
+                                    i32.const sleb 0
+                                end
+                                i32.eqz
+                                br_if ^break_loop_2
+
+                                ; index += 1
+                                local.get $index
+                                i32.const sleb 1
+                                i32.add
+                                local.set $index
+
+                                br ^continue_loop_2
+                            end
+                        end
+                    else
+
+                        ; if char >= 48 and char <= 55:
+                        local.get $char
+                        i32.const ascii 0
+                        i32.ge_s
+                        local.get $char
+                        i32.const ascii 7
+                        i32.le_s
+                        i32.and
+                        if NO_RETURN
+
+                            ; count = 0
+                            i32.const sleb 0
+                            local.set $count
+
+                            ; while index < end and count < 3 and (source_buffer[index] >= 48) and (source_buffer[index] <= 55):
+                            block NO_RETURN @break_loop_3
+                                loop NO_RETURN @continue_loop_3
+                                    local.get $index
+                                    local.get $end
+                                    i32.lt_s
+                                    if i32
+                                        local.get $count
+                                        i32.const sleb 3
+                                        i32.lt_s
+                                        if i32
+                                            local.get $index
+                                            i32.load8_u $l_read $m_source uleb 0
+                                            i32.const ascii 0
+                                            i32.ge_s
+                                            if i32
+                                                local.get $index
+                                                i32.load8_u $l_read $m_source uleb 0
+                                                i32.const ascii 7
+                                                i32.le_s
+                                            else
+                                                i32.const sleb 0
+                                            end
+                                        else
+                                            i32.const sleb 0
+                                        end
+                                    else
+                                        i32.const sleb 0
+                                    end
+                                    i32.eqz
+                                    br_if ^break_loop_3
+
+                                    ; index += 1
+                                    local.get $index
+                                    i32.const sleb 1
+                                    i32.add
+                                    local.set $index
+
+                                    ; count += 1
+                                    local.get $count
+                                    i32.const sleb 1
+                                    i32.add
+                                    local.set $count
+
+                                    br ^continue_loop_3
+                                end
+                            end
+                        else
+
+                            ; if char == 39 or char == 34 or char == 63 or (char == 92) or (char == 97) or (char == 98) or (char
+                            ; == 102) or (char == 110) or (char == 114) or (char == 116) or (char == 118):
+                            local.get $char
+                            i32.const ascii '
+                            i32.eq
+                            local.get $char
+                            i32.const ascii "
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii ?
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii \
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii a
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii b
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii f
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii n
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii r
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii t
+                            i32.eq
+                            i32.or
+                            local.get $char
+                            i32.const ascii v
+                            i32.eq
+                            i32.or
+                            if NO_RETURN
+
+                                ; index += 1
+                                local.get $index
+                                i32.const sleb 1
+                                i32.add
+                                local.set $index
+                            else
+
+                                ; lexer_error(s_invalid_escape, escape_start)
+                                i32.const $s_invalid_escape
+                                local.get $escape_start
+                                call $f_lexer_error
+                            end
+                        end
+                    end
+                else
+
+                    ; index += 1
+                    local.get $index
+                    i32.const sleb 1
+                    i32.add
+                    local.set $index
+                end
+
+                ; character_count += 1
+                local.get $character_count
+                i32.const sleb 1
+                i32.add
+                local.set $character_count
+
+                br ^continue_loop
+            end
+        end
+
+        ; if capture == 39:
+        local.get $capture
+        i32.const ascii '
+        i32.eq
+        if NO_RETURN
+
+            ; if character_count != 1:
+            local.get $character_count
+            i32.const sleb 1
+            i32.ne
+            if NO_RETURN
+
+                ; lexer_error(s_invalid_character, start)
+                i32.const $s_invalid_character
+                local.get $start
+                call $f_lexer_error
+            end
+
+            ; return other_character_literal
+            i32.const $g_other_character_literal
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; return other_string_literal
+        i32.const $g_other_string_literal
+        i32.load $l_global $m_data uleb 0
+        return
     code_end
 
     define_code i32 index i32 length ; getTypeId
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 char
+            i32 double
+            i32 end
+            i32 keyword
+            i32 ty
+
+        ; if index < 0 or length <= 0 or index + length > stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $length
+        i32.const sleb 0
+        i32.le_s
+        i32.or
+        local.get $index
+        i64.extend_i32_s
+        local.get $length
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+
+            ; return -1
+            i32.const sleb -1
+            return
+        end
+
+        ; char = source_buffer[index]
+        local.get $index
+        i32.load8_u $l_read $m_source uleb 0
+        local.set $char
+
+        ; if char == 34 or char == 39:
+        local.get $char
+        i32.const ascii "
+        i32.eq
+        local.get $char
+        i32.const ascii '
+        i32.eq
+        i32.or
+        if NO_RETURN
+
+            ; end = getEndOfCapture(index, char)
+            local.get $index
+            local.get $char
+            call $f_getEndOfCapture
+            local.set $end
+
+            ; if end != index + length - 1:
+            local.get $end
+            i64.extend_i32_s
+            local.get $index
+            i64.extend_i32_s
+            local.get $length
+            i64.extend_i32_s
+            i64.add
+            i64.const sleb 1
+            i64.sub
+            i64.ne
+            if NO_RETURN
+
+                ; return -1
+                i32.const sleb -1
+                return
+            end
+
+            ; return validateLiteral(index, end, char)
+            local.get $index
+            local.get $end
+            local.get $char
+            call $f_validateLiteral
+            return
+        end
+
+        ; if isIdentifierStart(index):
+        local.get $index
+        call $f_isIdentifierStart
+        if NO_RETURN
+
+            ; if isValidIdentifier(index, length) == -1:
+            local.get $index
+            local.get $length
+            call $f_isValidIdentifier
+            i32.const sleb -1
+            i32.eq
+            if NO_RETURN
+
+                ; return -1
+                i32.const sleb -1
+                return
+            end
+
+            ; keyword = isKeyword(index, length)
+            local.get $index
+            local.get $length
+            call $f_isKeyword
+            local.set $keyword
+
+            ; if keyword != -1:
+            local.get $keyword
+            i32.const sleb -1
+            i32.ne
+            if NO_RETURN
+
+                ; return keyword
+                local.get $keyword
+                return
+            end
+
+            ; ty = isType(index, length)
+            local.get $index
+            local.get $length
+            call $f_isType
+            local.set $ty
+
+            ; if ty != -1:
+            local.get $ty
+            i32.const sleb -1
+            i32.ne
+            if NO_RETURN
+
+                ; return ty
+                local.get $ty
+                return
+            end
+
+            ; return other_identifier
+            i32.const $g_other_identifier
+            i32.load $l_global $m_data uleb 0
+            return
+        end
+
+        ; if isNumberStart(index):
+        local.get $index
+        call $f_isNumberStart
+        if NO_RETURN
+
+            ; return isNumber(index, length)
+            local.get $index
+            local.get $length
+            call $f_isNumber
+            return
+        end
+
+        ; double = getDoubleOperator(index)
+        local.get $index
+        call $f_getDoubleOperator
+        local.set $double
+
+        ; if double != -1:
+        local.get $double
+        i32.const sleb -1
+        i32.ne
+        if NO_RETURN
+
+            ; return double if length == 2 else -1
+            local.get $length
+            i32.const sleb 2
+            i32.eq
+            if i32
+                local.get $double
+            else
+                i32.const sleb -1
+            end
+            return
+        end
+
+        ; if length == 1:
+        local.get $length
+        i32.const sleb 1
+        i32.eq
+        if NO_RETURN
+
+            ; return getOperator(index)
+            local.get $index
+            call $f_getOperator
+            return
+        end
+
+        ; return -1
+        i32.const sleb -1
+        return
     code_end
 
     define_code none ; lex
-        define_locals none
-        hex 00 ; TODO: not implemented
+        define_locals
+            i32 index
+            i32 start
+            i32 comment
+            i32 char
+            i32 length
+            i32 type_id
+            i32 end
+
+        ; update_lexer_stack_pointer(0)
+        i32.const sleb 0
+        call $f_update_lexer_stack_pointer
+
+        ; index = 0
+        i32.const sleb 0
+        local.set $index
+
+        ; while index < stack_length:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $index
+                i32.const $g_stack_length
+                i32.load $l_global $m_data uleb 0
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; index = skipWhiteSpace(index)
+                local.get $index
+                call $f_skipWhiteSpace
+                local.set $index
+
+                ; if index >= stack_length:
+                local.get $index
+                i32.const $g_stack_length
+                i32.load $l_global $m_data uleb 0
+                i32.ge_s
+                if NO_RETURN
+
+                    ; break
+                    br ^break_loop
+                end
+
+                ; start = index
+                local.get $index
+                local.set $start
+
+                ; comment = isComment(index)
+                local.get $index
+                call $f_isComment
+                local.set $comment
+
+                ; if comment == 1:
+                local.get $comment
+                i32.const sleb 1
+                i32.eq
+                if NO_RETURN
+
+                    ; index = skipLine(index)
+                    local.get $index
+                    call $f_skipLine
+                    local.set $index
+
+                    ; continue
+                    br ^continue_loop
+                end
+
+                ; if comment == 2:
+                local.get $comment
+                i32.const sleb 2
+                i32.eq
+                if NO_RETURN
+
+                    ; index = skipBlockComment(index)
+                    local.get $index
+                    call $f_skipBlockComment
+                    local.set $index
+
+                    ; continue
+                    br ^continue_loop
+                end
+
+                ; char = source_buffer[index]
+                local.get $index
+                i32.load8_u $l_read $m_source uleb 0
+                local.set $char
+
+                ; if char == 34 or char == 39:
+                local.get $char
+                i32.const ascii "
+                i32.eq
+                local.get $char
+                i32.const ascii '
+                i32.eq
+                i32.or
+                if NO_RETURN
+
+                    ; end = getEndOfCapture(index, char)
+                    local.get $index
+                    local.get $char
+                    call $f_getEndOfCapture
+                    local.set $end
+
+                    ; if end == -1:
+                    local.get $end
+                    i32.const sleb -1
+                    i32.eq
+                    if NO_RETURN
+
+                        ; lexer_error(s_unterminated_literal, start)
+                        i32.const $s_unterminated_literal
+                        local.get $start
+                        call $f_lexer_error
+                    end
+
+                    ; index = end + 1
+                    local.get $end
+                    i32.const sleb 1
+                    i32.add
+                    local.set $index
+                else
+
+                    ; if isNumberStart(index):
+                    local.get $index
+                    call $f_isNumberStart
+                    if NO_RETURN
+
+                        ; index = captureNumber(index)
+                        local.get $index
+                        call $f_captureNumber
+                        local.set $index
+                    else
+
+                        ; if isIdentifierStart(index):
+                        local.get $index
+                        call $f_isIdentifierStart
+                        if NO_RETURN
+
+                            ; index = getEndOfWord(index)
+                            local.get $index
+                            call $f_getEndOfWord
+                            local.set $index
+                        else
+
+                            ; if isOperator(index):
+                            local.get $index
+                            call $f_isOperator
+                            if NO_RETURN
+
+                                ; if getDoubleOperator(index) != -1:
+                                local.get $index
+                                call $f_getDoubleOperator
+                                i32.const sleb -1
+                                i32.ne
+                                if NO_RETURN
+
+                                    ; index += 2
+                                    local.get $index
+                                    i32.const sleb 2
+                                    i32.add
+                                    local.set $index
+                                else
+
+                                    ; index += 1
+                                    local.get $index
+                                    i32.const sleb 1
+                                    i32.add
+                                    local.set $index
+                                end
+                            else
+
+                                ; lexer_error(s_invalid_token, start)
+                                i32.const $s_invalid_token
+                                local.get $start
+                                call $f_lexer_error
+                            end
+                        end
+                    end
+                end
+
+                ; length = index - start
+                local.get $index
+                local.get $start
+                i32.sub
+                local.set $length
+
+                ; type_id = getTypeId(start, length)
+                local.get $start
+                local.get $length
+                call $f_getTypeId
+                local.set $type_id
+
+                ; if type_id == -1 or length <= 0:
+                local.get $type_id
+                i32.const sleb -1
+                i32.eq
+                local.get $length
+                i32.const sleb 0
+                i32.le_s
+                i32.or
+                if NO_RETURN
+
+                    ; lexer_error(s_invalid_token, start)
+                    i32.const $s_invalid_token
+                    local.get $start
+                    call $f_lexer_error
+                end
+
+                ; write_token(type_id, length, start)
+                local.get $type_id
+                local.get $length
+                local.get $start
+                call $f_write_token
+
+                br ^continue_loop
+            end
+        end
     code_end
 
     define_code none ; parse
@@ -1366,5 +5219,74 @@ SECTION SECTION_DATA
     define_data active $s_io_error STRING_NT "File input/output operation failed"
     define_data active $s_not_implemented STRING_NT "Compiler stages are not implemented yet"
 
+    ; Python lexer token IDs and buffer capacity (little-endian i32 values).
     define_data active $g_other_builtin_type DATA 4 uleb 1 uleb 0 uleb 0 uleb 0
+    define_data active $g_other_identifier DATA 4 uleb 2 uleb 0 uleb 0 uleb 0
+    define_data active $g_other_unsigned_integer DATA 4 uleb 3 uleb 0 uleb 0 uleb 0
+    define_data active $g_other_signed_integer DATA 4 uleb 4 uleb 0 uleb 0 uleb 0
+    define_data active $g_other_decimal DATA 4 uleb 5 uleb 0 uleb 0 uleb 0
+    define_data active $g_other_string_literal DATA 4 uleb 6 uleb 0 uleb 0 uleb 0
+    define_data active $g_other_character_literal DATA 4 uleb 7 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_export DATA 4 uleb 10 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_import DATA 4 uleb 11 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_if DATA 4 uleb 12 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_else DATA 4 uleb 13 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_while DATA 4 uleb 14 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_return DATA 4 uleb 15 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_break DATA 4 uleb 16 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_continue DATA 4 uleb 17 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_struct DATA 4 uleb 18 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_typedef DATA 4 uleb 19 uleb 0 uleb 0 uleb 0
+    define_data active $g_res_const DATA 4 uleb 20 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_add DATA 4 uleb 30 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_sub DATA 4 uleb 31 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_mul DATA 4 uleb 32 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_div DATA 4 uleb 33 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_mod DATA 4 uleb 34 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_and DATA 4 uleb 35 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_or DATA 4 uleb 36 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_xor DATA 4 uleb 37 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_shl DATA 4 uleb 38 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_shr DATA 4 uleb 39 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_eq DATA 4 uleb 40 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_neq DATA 4 uleb 41 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_lt DATA 4 uleb 42 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_gt DATA 4 uleb 43 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_lte DATA 4 uleb 44 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_gte DATA 4 uleb 45 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_assign DATA 4 uleb 46 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_add_assign DATA 4 uleb 47 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_sub_assign DATA 4 uleb 48 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_mul_assign DATA 4 uleb 49 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_div_assign DATA 4 uleb 50 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_mod_assign DATA 4 uleb 51 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_and_assign DATA 4 uleb 52 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_or_assign DATA 4 uleb 53 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_xor_assign DATA 4 uleb 54 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_logical_and DATA 4 uleb 55 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_logical_or DATA 4 uleb 56 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_logical_not DATA 4 uleb 57 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_not DATA 4 uleb 58 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_bitwise_not_assign DATA 4 uleb 59 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_increment DATA 4 uleb 60 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_decrement DATA 4 uleb 61 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_left_bracket DATA 4 uleb 62 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_right_bracket DATA 4 uleb 63 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_left_parenthesis DATA 4 uleb 64 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_right_parenthesis DATA 4 uleb 65 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_left_brace DATA 4 uleb 66 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_right_brace DATA 4 uleb 67 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_back_slash DATA 4 uleb 68 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_semicolon DATA 4 uleb 69 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_colon DATA 4 uleb 70 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_single_quote DATA 4 uleb 71 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_double_quote DATA 4 uleb 72 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_comma DATA 4 uleb 73 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_backtick DATA 4 uleb 74 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_question_mark DATA 4 uleb 75 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_dot DATA 4 uleb 76 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_at DATA 4 uleb 77 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_hashtag DATA 4 uleb 78 uleb 0 uleb 0 uleb 0
+    define_data active $g_op_dollar DATA 4 uleb 79 uleb 0 uleb 0 uleb 0
+    define_data active $g_lexer_stack_length DATA 4 uleb 0 uleb 0 uleb 16 uleb 0
 SECTION_END
