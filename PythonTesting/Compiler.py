@@ -90,6 +90,19 @@ s_print_node_s6 = ", b: \0"
 s_print_node_s7 = ", c: \0"
 s_print_node_s8 = " }\0"
 s_undefined_symbol = "Symbolizer error, undefined symbol.\0"
+s_print_symbol_s1 = "Symbol \0"
+s_print_symbol_s2 = " {\0"
+s_print_symbol_s3 = "    kind: \0"
+s_print_symbol_s4 = "    flags: \0"
+s_print_symbol_s5 = "    name: \0"
+s_print_symbol_s6 = "    type: \0"
+s_print_symbol_s7 = "    declaration: \0"
+s_print_symbol_s8 = "    scope: \0"
+s_print_symbol_s9 = "    index: INVALID\0"
+s_print_symbol_s10 = "    index: \0"
+s_print_symbol_s11 = "}\0"
+s_print_symbol_table_s1 = "Symbol Table:\0"
+s_print_symbol_table_s2 = "Symbol count:\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -759,6 +772,42 @@ def lex():
         if type_id == -1 or length <= 0:
             lexer_error(s_invalid_token, start)
         write_token(type_id, length, start)
+
+# Prints the contents of an individual lexer token.
+def print_token(token: int) -> None:
+    if token < 0 or token >= token_count:
+        print_string("EOF")
+        return
+
+    type_id = get_token_type(token)
+    length = get_token_length(token)
+    start = get_token_start(token)
+
+    print_string(s_print_token_s1)
+    print_i32(token)
+
+    print_string(s_print_token_s2)
+    print_i32(type_id)
+
+    print_string(s_print_token_s3)
+    print_i32(length)
+
+    print_string(s_print_token_s4)
+    print_i32(start)
+
+    print_string(s_print_token_s5)
+
+    for i in range(length):
+        print_char(get_token_character(token, i))
+
+    print_string(s_print_token_s6)
+
+def print_lexer_buffer() -> None:
+    i = 0
+    while i < token_count:
+        print_token(i)
+        print_char(ord('\n'))
+        i += 1
 
 # -----------------------------------------------------------------------------
 # Parser
@@ -1449,35 +1498,6 @@ def parser_error(token: int, error_id: int) -> None:
         
     print_char(ord('\n'))
     exit_program(1)
-
-# Prints the contents of an individual lexer token.
-def print_token(token: int) -> None:
-    if token < 0 or token >= token_count:
-        print_string("EOF")
-        return
-
-    type_id = get_token_type(token)
-    length = get_token_length(token)
-    start = get_token_start(token)
-
-    print_string(s_print_token_s1)
-    print_i32(token)
-
-    print_string(s_print_token_s2)
-    print_i32(type_id)
-
-    print_string(s_print_token_s3)
-    print_i32(length)
-
-    print_string(s_print_token_s4)
-    print_i32(start)
-
-    print_string(s_print_token_s5)
-
-    for i in range(length):
-        print_char(get_token_character(token, i))
-
-    print_string(s_print_token_s6)
 
 # Prints the contents of an individual AST node.
 def print_node(node: int) -> None:
@@ -2216,30 +2236,50 @@ def print_symbol(symbol: int) -> None:
     scope = get_symbol_scope(symbol)
     index = get_symbol_index(symbol)
 
-    print("Symbol", symbol, "{")
-    print("    kind:", kind)
-    print("    flags:", flags)
+    print_string(s_print_symbol_s1)
+    print_i32(symbol)
+    print_string(s_print_symbol_s2)
+    print_char(ord('\n'))
+    print_string(s_print_symbol_s3)
+    print_i32(kind)
+    print_char(ord('\n'))
+    print_string(s_print_symbol_s4)
+    print_i32(flags)
+    print_char(ord('\n'))
 
-    print("    name: ", end="")
+    print_string(s_print_symbol_s5)
     print_token(name)
+    print_char(ord('\n'))
 
-    print("    type:", type_node)
-    print("    declaration:", declaration)
-    print("    scope:", scope)
+    print_string(s_print_symbol_s6)
+    print_i32(type_node)
+    print_char(ord('\n'))
+    print_string(s_print_symbol_s7)
+    print_i32(declaration)
+    print_char(ord('\n'))
+    print_string(s_print_symbol_s8)
+    print_i32(scope)
+    print_char(ord('\n'))
 
     if index == INVALID_INDEX:
-        print("    index: INVALID")
+        print_string(s_print_symbol_s9)
     else:
-        print("    index:", index)
+        print_string(s_print_symbol_s10)
+        print_i32(index)
 
-    print("}")
+    print_char(ord('\n'))
+    print_string(s_print_symbol_s11)
+    print_char(ord('\n'))
 
 # Prints all allocated symbols.
 def print_symbol_table() -> None:
     symbol_count = symbol_pointer // SYMBOL_LENGTH
 
-    print("Symbol Table:")
-    print("Symbol count:", symbol_count - 1)
+    print_string(s_print_symbol_table_s1)
+    print_char(ord('\n'))
+    print_string(s_print_symbol_table_s2)
+    print_i32(symbol_count - 1)
+    print_char(ord('\n'))
 
     symbol = 1
 
@@ -2259,7 +2299,9 @@ def codegen():
 
 def main():
     lex()
+    print_lexer_buffer()
     parse()
+    print_ast(root_node)
     symbolize()
     print_symbol_table()
     codegen()

@@ -53,6 +53,7 @@ This Project is to folliow the evolution of the Computers from opcode to program
     - [Lexer](#lexer)
     - [Parser](#parser)
     - [Symbolizer](#symbolizer)
+    - [Codegen](#codegen)
 
 # Setting Up WebAsm
 
@@ -1578,6 +1579,40 @@ Also another issue is that WAL doesn't have structs built into it, so storing th
 
 I was able to finish the lexer fairly easily and started translating it into WAL. I updated WAL to Assembler.1.3 for easier use with define_globals and define_strings. I also found I could have multiple memories defined in the MEMORY section each for its own dedicate purpose (Lexer gets its own memory, parser its own, etc.) making memory a lot easier. The compiler is going to be complicated, but the WAL file is going to be prettier than the Assembler's WAL file.
 
+The input `cweb` file:
+
+```c
+export void main() {
+    int a = 2;
+    a = a + 5;
+}
+```
+
+Gets tokened into:
+
+```
+Token 0 { type: 10, length: 6, start: 16, value: "export" }
+Token 1 { type: 1, length: 4, start: 23, value: "void" }
+Token 2 { type: 2, length: 4, start: 28, value: "main" }
+Token 3 { type: 64, length: 1, start: 32, value: "(" }
+Token 4 { type: 65, length: 1, start: 33, value: ")" }
+Token 5 { type: 66, length: 1, start: 35, value: "{" }
+Token 6 { type: 1, length: 3, start: 41, value: "int" }
+Token 7 { type: 2, length: 1, start: 45, value: "a" }
+Token 8 { type: 46, length: 1, start: 47, value: "=" }
+Token 9 { type: 3, length: 1, start: 49, value: "2" }
+Token 10 { type: 69, length: 1, start: 50, value: ";" }
+Token 11 { type: 2, length: 1, start: 56, value: "a" }
+Token 12 { type: 46, length: 1, start: 58, value: "=" }
+Token 13 { type: 2, length: 1, start: 60, value: "a" }
+Token 14 { type: 30, length: 1, start: 62, value: "+" }
+Token 15 { type: 3, length: 1, start: 64, value: "5" }
+Token 16 { type: 69, length: 1, start: 65, value: ";" }
+Token 17 { type: 67, length: 1, start: 67, value: "}" }
+```
+
+I made a `print_lexer_buffer()` function to test the lexer.
+
 ### Parser
 
 After working on the lexer, the parser seemed a daunting challenge. For example, how would I even store an entire AST (Abstract Syntax Tree) in a memory buffer. After a bit of testing around, I asked ChatGPT to give me an example parser outline without the implementation of any function. It gave me a really nice system to use, by having a bunch of different node objects, but each stored in the same amount of space, 16 bytes. When a node would need to point to another node or token, it would use the node or token's index in the buffer as its "pointer". This was originally very complex once I added everything, but as I started working it became more clear and after a few bug fixes in the end it worked relatively easily. I also created functions to print the AST so I can test the output to what it should be.
@@ -1593,4 +1628,107 @@ Here is an outline of what the parser does:
 
 After parsing the root PROGRAM node is saved for the next step of the program. The root node holds the entire AST. 
 
+The input `cweb` file:
+
+```c
+export void main() {
+    int a = 2;
+    a = a + 5;
+}
+```
+
+Gets parsed into this AST. This is the output of the `print_ast(root_node)`:
+
+```
+Node 16 { type: 1, flags: 0, a: 15, b: 0, c: 0 }
+    Node 15 { type: 2, flags: 0, a: 14, b: 0, c: 0 }
+        Node 14 { type: 3, flags: 2, a: 2, b: 2, c: 13 }
+            Token 2 { type: 2, length: 4, start: 28, value: "main" }
+            Node 2 { type: 4, flags: 0, a: 1, b: 0, c: 0 }
+                Node 1 { type: 17, flags: 0, a: 1, b: 0, c: 0 }
+                    Token 1 { type: 1, length: 4, start: 23, value: "void" }
+            Node 13 { type: 6, flags: 0, a: 6, b: 0, c: 0 }
+                Node 6 { type: 2, flags: 0, a: 5, b: 12, c: 0 }
+                    Node 5 { type: 7, flags: 0, a: 3, b: 7, c: 4 }
+                        Node 3 { type: 17, flags: 0, a: 6, b: 0, c: 0 }
+                            Token 6 { type: 1, length: 3, start: 41, value: "int" }
+                        Token 7 { type: 2, length: 1, start: 45, value: "a" }
+                        Node 4 { type: 11, flags: 0, a: 9, b: 0, c: 0 }
+                            Token 9 { type: 3, length: 1, start: 49, value: "2" }
+                Node 12 { type: 2, flags: 0, a: 11, b: 0, c: 0 }
+                    Node 11 { type: 8, flags: 0, a: 7, b: 10, c: 12 }
+                        Node 7 { type: 12, flags: 0, a: 11, b: 0, c: 0 }
+                            Token 11 { type: 2, length: 1, start: 56, value: "a" }
+                        Node 10 { type: 9, flags: 0, a: 14, b: 8, c: 9 }
+                            Token 14 { type: 30, length: 1, start: 62, value: "+" }
+                            Node 8 { type: 12, flags: 0, a: 13, b: 0, c: 0 }
+                                Token 13 { type: 2, length: 1, start: 60, value: "a" }
+                            Node 9 { type: 11, flags: 0, a: 15, b: 0, c: 0 }
+                                Token 15 { type: 3, length: 1, start: 64, value: "5" }
+                        Token 12 { type: 46, length: 1, start: 58, value: "=" }
+```
+
+This is the simplified AST (made after not by the program):
+
+```
+[16] ROOT
+└── [15] LIST
+    └── [14] FUNCTION "main" [EXPORT]
+        ├── [2] SIGNATURE
+        │   └── [1] TYPE "void"
+        └── [13] BLOCK
+            ├── [6] LIST
+            │   └── [5] VARIABLE
+            │       ├── [3] TYPE "int"
+            │       ├── Name: "a"
+            │       └── [4] LITERAL "2"
+            └── [12] LIST
+                └── [11] ASSIGNMENT "="
+                    ├── [7] IDENTIFIER "a"
+                    └── [10] BINARY "+"
+                        ├── [8] IDENTIFIER "a"
+                        └── [9] LITERAL "5"
+```
+
 ### Symbolizer
+
+The symbolizer will go through the Abstract Syntax Tree and check each identifier. If there is a declaration statement, it will add it to the symbol stack, and any future reference to that symbol in the AST will be kept track in the binding buffer. This buffer mirrors the AST parser buffer, and each node in the AST has a corresponding "node" in the binding buffer. This can be calculated by `node * BINDING_LENGTH` or `node * 4`, while a normal AST node would be calculated by `node * NODE_LENGTH` or `node * 16`. There is also the scope buffer, and this is used to keep track of different identifiers with the same name. In python all you need to do is `enter_scope(node)` and this will set the scope in scope_buffer and any symbols created while entered will have their scope adjusted to the correct number. Then `exit_scope()` would be used at the end of the block of code being symbolized.
+
+The symbolizer was easier than the parser because the AST was already made, but it was still harder than I thought it was going to be. Again I got Chat GPT to make an outline for me on how I could tackle this step, and after a bit of work I implemented the design. 
+
+The input `cweb` file:
+
+```c
+export void main() {
+    int a = 2;
+    a = a + 5;
+}
+```
+
+Produces this output with the `print_symbol_table()` function:
+
+```
+Symbol Table:
+Symbol count:2
+Symbol 1 {
+    kind: 1
+    flags: 2
+    name: Token 2 { type: 2, length: 4, start: 28, value: "main" }
+    type: 2
+    declaration: 14
+    scope: 0
+    index: 0
+}
+Symbol 2 {
+    kind: 3
+    flags: 0
+    name: Token 7 { type: 2, length: 1, start: 45, value: "a" }
+    type: 3
+    declaration: 5
+    scope: 14
+    index: 0
+}
+```
+
+### Codegen
+
