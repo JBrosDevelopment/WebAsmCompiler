@@ -26,9 +26,11 @@ parser_buffer = [0] * parser_stack_length # global AST buffer
 
 # Resolver
 symbol_buffer_length = 1024 * 1024
-symbol_buffer = [0] * symbol_buffer_length # Symbol Buffer { u8  kind; u8  flags; u8  type_id; u8  reserved; u32 name_token; u32 declaration_node; u32 target_index; };
+symbol_buffer = [0] * symbol_buffer_length
 binding_buffer_length = parser_stack_length // 4
 binding_buffer = [0] * binding_buffer_length
+scope_buffer_length = 256 * 1024
+scope_buffer = [0] * scope_buffer_length
 
 codegen_type_buffer = [] # global type buffer 
 codegen_import_buffer = [] # global import buffer 
@@ -87,6 +89,7 @@ s_print_node_s5 = ", a: \0"
 s_print_node_s6 = ", b: \0"
 s_print_node_s7 = ", c: \0"
 s_print_node_s8 = " }\0"
+s_undefined_symbol = "Symbolizer error, undefined symbol.\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -614,18 +617,18 @@ def isValidIdentifier(index: int, length: int) -> int:
 def isNumberStart(index: int) -> int:
     if index < 0 or index >= stack_length:
         return 0
-    return 1 if isIndexDegit(index) or (source_buffer[index] == 46 and isIndexDegit(index + 1)) else 0
+    return 1 if isIndexDegit(index) or (source_buffer[index] == ord('.') and isIndexDegit(index + 1)) else 0
 
 def captureNumber(index: int) -> int:
     start = index
     while isIndexDegit(index):
         index += 1
-    if index < stack_length and source_buffer[index] == 46:
+    if index < stack_length and source_buffer[index] == ord('.'):
         index += 1
         while isIndexDegit(index):
             index += 1
 
-    if index < stack_length and (isIdentifierStart(index) or source_buffer[index] == 46):
+    if index < stack_length and (isIdentifierStart(index) or source_buffer[index] == ord('.')):
         lexer_error(s_invalid_number, start)
     return index
 
@@ -636,7 +639,7 @@ def isNumber(index: int, length: int) -> int:
     found_digit = 0
     end = index + length
     while index < end:
-        if source_buffer[index] == 46:
+        if source_buffer[index] == ord('.'):
             if found_decimal:
                 return -1
             found_decimal = 1
@@ -788,8 +791,7 @@ NODE_WHILE      = 15
 NODE_CALL       = 16
 NODE_TYPE       = 17
 NODE_INDEX      = 18
-NODE_MEMBER     = 19
-NODE_ARRAY      = 20
+NODE_ARRAY      = 19
 
 # NODE STRUCTURE --------------------------------------------------------------
 # {
@@ -824,7 +826,6 @@ NODE_ARRAY      = 20
 # NODE_CALL         callee_node         argument_list       unused
 # NODE_TYPE         type_token          unused              unused
 # NODE_INDEX        array_node          index_node          unused
-# NODE_MEMBER       object_node         member_token        operator_token
 # NODE_ARRAY        element_type_node   size_node           unused
 
 NODE_TYPE_OFFSET  = 0
@@ -1157,7 +1158,9 @@ def parse_function(flags: int, type_node: int, name_token: int) -> int:
 
     body = NULL_NODE
 
-    if check_token(op_left_brace):
+    if flags & FLAG_IMPORT: # if contatins `import` flag, then there should not be a body
+        expect_token(op_semicolon)
+    elif check_token(op_left_brace):
         body = parse_block()
     else:
         expect_token(op_semicolon)
@@ -1365,8 +1368,6 @@ def parse_postfix() -> int:
             node = parse_call(node)
         elif type_id == op_left_bracket:
             node = parse_index(node)
-        elif type_id == op_dot:
-            node = parse_member_access(node)
         elif type_id == op_increment or type_id == op_decrement:
             operator_token = consume_token()
             return create_node(NODE_UNARY, operator_token, node, FLAG_POSTFIX)
@@ -1404,13 +1405,6 @@ def parse_index(array_node: int) -> int:
     expect_token(op_right_bracket)
 
     return create_node(NODE_INDEX, array_node, index_node)
-
-# Parses direct or pointer member access using an existing object node.
-def parse_member_access(object_node: int) -> int:
-    operator_token = consume_token()
-    member_token = expect_token(other_identifier)
-
-    return create_node(NODE_MEMBER, object_node, member_token, operator_token)
 
 # Parses an identifier and creates its corresponding node.
 def parse_identifier() -> int:
@@ -1594,10 +1588,6 @@ def print_ast(node: int, depth: int = 0) -> None:
     elif type_id == NODE_INDEX:
         print_ast(a, depth)
         print_ast(b, depth)
-    elif type_id == NODE_MEMBER:
-        print_ast(a, depth)
-        print_ast_token(b, depth)
-        print_ast_token(c, depth)
 
 # -----------------------------------------------------------------------------
 # Symbolizer
@@ -1606,6 +1596,8 @@ def print_ast(node: int, depth: int = 0) -> None:
 # CONSTANTS -------------------------------------------------------------------
 
 SYMBOL_LENGTH = 24
+SCOPE_LENGTH = 4
+BINDING_LENGTH = 4
 
 NULL_SYMBOL = 0
 GLOBAL_SCOPE = 0
@@ -1650,6 +1642,51 @@ function_count = 0
 import_count = 0
 global_count = 0
 local_count = 0
+
+# BINDING BUFFER ACCESS ---------------------------------------------------------
+
+# Reads an unsigned 32-bit integer from binding_buffer.
+def binding_read_u32(address: int) -> int:
+    return (
+        binding_buffer[address] |
+        (binding_buffer[address + 1] << 8) |
+        (binding_buffer[address + 2] << 16) |
+        (binding_buffer[address + 3] << 24)
+    )
+
+# Writes an unsigned 32-bit integer into binding_buffer.
+def binding_write_u32(address: int, value: int) -> None:
+    binding_buffer[address] = value & 0xFF
+    binding_buffer[address + 1] = (value >> 8) & 0xFF
+    binding_buffer[address + 2] = (value >> 16) & 0xFF
+    binding_buffer[address + 3] = (value >> 24) & 0xFF
+
+# Converts an AST node index into a binding buffer address.
+def get_binding_address(node: int) -> int:
+    address = node * BINDING_LENGTH
+
+    if node < 0 or address + BINDING_LENGTH > binding_buffer_length:
+        runtime_error(s_index_out_of_bounds)
+
+    return address
+
+# SCOPE BUFFER ACCESS ---------------------------------------------------------
+
+# Reads an unsigned 32-bit integer from scope_buffer.
+def scope_read_u32(address: int) -> int:
+    return (
+        scope_buffer[address] |
+        (scope_buffer[address + 1] << 8) |
+        (scope_buffer[address + 2] << 16) |
+        (scope_buffer[address + 3] << 24)
+    )
+
+# Writes an unsigned 32-bit integer into scope_buffer.
+def scope_write_u32(address: int, value: int) -> None:
+    scope_buffer[address] = value & 0xFF
+    scope_buffer[address + 1] = (value >> 8) & 0xFF
+    scope_buffer[address + 2] = (value >> 16) & 0xFF
+    scope_buffer[address + 3] = (value >> 24) & 0xFF
 
 # SYMBOL BUFFER ACCESS --------------------------------------------------------
 
@@ -1704,198 +1741,516 @@ def create_symbol(kind: int, name_token: int, type_node: int, declaration_node: 
 
 # Returns the kind of a symbol.
 def get_symbol_kind(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_buffer[address + SYMBOL_KIND_OFFSET]
 
 # Returns the flags of a symbol.
 def get_symbol_flags(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_buffer[address + SYMBOL_FLAGS_OFFSET]
 
 # Returns the identifier token associated with a symbol.
 def get_symbol_name(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_read_u32(address + SYMBOL_NAME_OFFSET)
 
 # Returns the type or signature node associated with a symbol.
 def get_symbol_type(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_read_u32(address + SYMBOL_TYPE_OFFSET)
 
 # Returns the AST node that declares a symbol.
 def get_symbol_declaration(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_read_u32(address + SYMBOL_DECLARATION_OFFSET)
 
 # Returns the scope containing a symbol.
 def get_symbol_scope(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_read_u32(address + SYMBOL_SCOPE_OFFSET)
 
 # Returns the target WebAssembly index of a symbol.
 def get_symbol_index(symbol: int) -> int:
-    pass
+    address = get_symbol_address(symbol)
+    return symbol_read_u32(address + SYMBOL_INDEX_OFFSET)
 
 # Updates the target WebAssembly index of a symbol.
 def set_symbol_index(symbol: int, index: int) -> None:
-    pass
+    address = get_symbol_address(symbol)
+    symbol_write_u32(address + SYMBOL_INDEX_OFFSET, index)
 
 # SYMBOL LOOKUP ---------------------------------------------------------------
 
 # Compares the source text of two lexer tokens.
 def compare_tokens(a: int, b: int) -> bool:
-    pass
+    length_a = get_token_length(a)
+    length_b = get_token_length(b)
+
+    if length_a != length_b:
+        return False
+
+    i = 0
+
+    while i < length_a:
+        if get_token_character(a, i) != get_token_character(b, i):
+            return False
+
+        i += 1
+
+    return True
 
 # Finds a symbol by its name within a specified scope.
 def find_symbol_in_scope(name_token: int, scope: int) -> int:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+
+    while symbol < symbol_count:
+        if get_symbol_scope(symbol) == scope:
+            if compare_tokens(get_symbol_name(symbol), name_token):
+                return True
+            
+        symbol += 1
+
+    return False
 
 # Finds a symbol by searching the current scope and its parents.
 def find_symbol(name_token: int) -> int:
-    pass
+    scope = current_scope
+
+    while True:
+        symbol = find_symbol_in_scope(name_token, scope)
+
+        if symbol != NULL_SYMBOL:
+            return symbol
+
+        if scope == GLOBAL_SCOPE:
+            return NULL_SYMBOL
+
+        scope = get_scope_parent(scope)
 
 # SCOPE MANAGEMENT ------------------------------------------------------------
 
 # Records a scope's parent and enters the specified scope.
 def enter_scope(node: int) -> None:
-    pass
+    global current_scope
+
+    scope_write_u32(node * SCOPE_LENGTH, current_scope)
+
+    current_scope = node
 
 # Leaves the current scope and restores its parent.
 def exit_scope() -> None:
-    pass
+    global current_scope
+
+    if current_scope == GLOBAL_SCOPE:
+        return
+
+    current_scope = get_scope_parent(current_scope)
 
 # Returns the parent scope of the specified scope.
 def get_scope_parent(scope: int) -> int:
-    pass
+    return scope_read_u32(scope * SCOPE_LENGTH)
 
 # SYMBOL BINDINGS -------------------------------------------------------------
 
 # Associates an AST node with its corresponding symbol.
 def bind_symbol(node: int, symbol: int) -> None:
-    pass
+    address = get_binding_address(node)
+    binding_write_u32(address, symbol)
+
 
 # Returns the symbol associated with an AST node.
 def get_bound_symbol(node: int) -> int:
-    pass
+    address = get_binding_address(node)
+    return binding_read_u32(address)
 
 # SYMBOLIZER: GENERAL ---------------------------------------------------------
 
 # Initializes the symbolizer and processes the program's AST.
 def symbolize() -> None:
-    pass
+    global symbol_pointer, current_scope, current_function, function_count, import_count, global_count, local_count
+
+    symbol_pointer = SYMBOL_LENGTH
+
+    current_scope = GLOBAL_SCOPE
+    current_function = NULL_SYMBOL
+
+    function_count = 0
+    import_count = 0
+    global_count = 0
+    local_count = 0
+
+    symbolize_program(root_node)
+
+    assign_function_indices()
+    assign_global_indices()
 
 # Collects top-level declarations and processes their contents.
 def symbolize_program(node: int) -> None:
-    pass
+    declarations = get_node_a(node)
+
+    # First pass: globals (so that second during second pass with the function bodies, all functions and globals have been symbolized already)
+    current = declarations
+    while current != NULL_NODE:
+        collect_declaration(get_node_a(current))
+        current = get_node_b(current)
+        
+    # Second pass: function bodies (all globals have already been symbolized so cross function calling works)
+    current = declarations
+    while current != NULL_NODE:
+        symbolize_declaration(get_node_a(current))
+        current = get_node_b(current)
 
 # Registers a top-level function or global variable.
 def collect_declaration(node: int) -> None:
-    pass
+    type_id = get_node_type(node)
+    flags = get_node_flags(node)
+
+    if type_id == NODE_FUNCTION:
+        name_token = get_node_a(node)
+        signature_node = get_node_b(node)
+        symbol = create_symbol(SYMBOL_FUNCTION, name_token, signature_node, node, GLOBAL_SCOPE, INVALID_INDEX, flags)
+        bind_symbol(node, symbol)
+
+    elif type_id == NODE_VARIABLE:
+        type_node = get_node_a(node)
+        name_token = get_node_b(node)
+
+        symbol = create_symbol(SYMBOL_GLOBAL, name_token, type_node, node, GLOBAL_SCOPE, INVALID_INDEX, flags)
+        bind_symbol(node, symbol)
 
 # Determines and processes the specified declaration.
 def symbolize_declaration(node: int) -> None:
-    pass
+    type_id = get_node_type(node)
+
+    if type_id == NODE_FUNCTION:
+        symbolize_function(node)
+    elif type_id == NODE_VARIABLE:
+        symbolize_variable(node)
 
 # Processes all statements contained within a block.
-def symbolize_block(node: int) -> None:
-    pass
+def symbolize_block(node: int, new_scope: bool = True) -> None:
+    if new_scope:
+        enter_scope(node)
+
+    current = get_node_a(node)
+
+    while current != NULL_NODE:
+        symbolize_statement(get_node_a(current))
+        current = get_node_b(current)
+
+    if new_scope:
+        exit_scope()
 
 # Determines and processes the specified statement.
 def symbolize_statement(node: int) -> None:
-    pass
+    if node == NULL_NODE:
+        return
+
+    type_id = get_node_type(node)
+
+    if type_id == NODE_BLOCK:
+        symbolize_block(node)
+    elif type_id == NODE_VARIABLE:
+        symbolize_variable(node)
+    elif type_id == NODE_RETURN:
+        symbolize_return(node)
+    elif type_id == NODE_IF:
+        symbolize_if(node)
+    elif type_id == NODE_WHILE:
+        symbolize_while(node)
+    else:
+        symbolize_expression(node)
 
 # SYMBOLIZER: DECLARATIONS ----------------------------------------------------
 
 # Processes a function's parameters and body.
 def symbolize_function(node: int) -> None:
-    pass
+    global current_function
+
+    signature = get_node_b(node)
+    body = get_node_c(node)
+
+    if body == NULL_NODE: # Imported functions have no body.
+        return
+
+    current_function = get_bound_symbol(node)
+    enter_scope(node)
+
+    symbolize_parameters(get_node_b(signature))
+    symbolize_block(body, False)
+
+    assign_local_indices(current_function)
+    exit_scope()
+
+    current_function = NULL_SYMBOL
 
 # Registers the parameters contained in a function signature.
 def symbolize_parameters(node: int) -> None:
-    pass
+    current = node
+
+    while current != NULL_NODE:
+        symbolize_parameter(get_node_a(current))
+        current = get_node_b(current)
 
 # Registers an individual function parameter.
 def symbolize_parameter(node: int) -> None:
-    pass
+    type_node = get_node_a(node)
+    name_token = get_node_b(node)
+    
+    symbol = create_symbol(SYMBOL_PARAMETER, name_token, type_node, node, current_scope, INVALID_INDEX, get_node_flags(node))
+    bind_symbol(node, symbol)
 
 # Registers or retrieves a variable and processes its initializer.
 def symbolize_variable(node: int) -> None:
-    pass
+    type_node = get_node_a(node)
+    name_token = get_node_b(node)
+    initializer_node = get_node_c(node)
+
+    symbol = get_bound_symbol(node)
+
+    # Create a symbol if it hasn't already been registered.
+    if symbol == NULL_SYMBOL:
+        symbol = create_symbol(SYMBOL_LOCAL, name_token, type_node, node, current_scope, INVALID_INDEX, get_node_flags(node))
+        bind_symbol(node, symbol)
+
+    if initializer_node != NULL_NODE:
+        symbolize_expression(initializer_node)
 
 # SYMBOLIZER: STATEMENTS ------------------------------------------------------
 
 # Processes the expression contained within a return statement.
 def symbolize_return(node: int) -> None:
-    pass
+    return_node = get_node_a(node)
+    if return_node != NULL_NODE:
+        symbolize_expression(return_node)
 
 # Processes an if statement's condition and branches.
 def symbolize_if(node: int) -> None:
-    pass
+    condition_node = get_node_a(node)
+    then_node = get_node_b(node)
+    else_node = get_node_c(node)
+
+    symbolize_expression(condition_node)
+    symbolize_statement(then_node)
+    if else_node != NULL_NODE:
+        symbolize_statement(else_node)
 
 # Processes a while loop's condition and body.
 def symbolize_while(node: int) -> None:
-    pass
+    condition_node = get_node_a(node)
+    body_node = get_node_b(node)
+
+    symbolize_expression(condition_node)
+    symbolize_statement(body_node)
 
 # SYMBOLIZER: EXPRESSIONS -----------------------------------------------------
 
 # Traverses an expression and binds its identifier references.
 def symbolize_expression(node: int) -> None:
-    pass
+    if node == NULL_NODE:
+        return
+    type_id = get_node_type(node)
 
+    if type_id == NODE_IDENTIFIER:
+        symbolize_identifier(node)
+    elif type_id == NODE_BINARY:
+        symbolize_binary(node)
+    elif type_id == NODE_UNARY:
+        symbolize_unary(node)
+    elif type_id == NODE_ASSIGNMENT:
+        symbolize_assignment(node)
+    elif type_id == NODE_CALL:
+        symbolize_call(node)
+    elif type_id == NODE_INDEX:
+        symbolize_index(node)
+    elif type_id == NODE_LITERAL:
+        return
+    
 # Finds and binds the symbol referenced by an identifier.
 def symbolize_identifier(node: int) -> None:
-    pass
+    name_token = get_node_a(node)
+    symbol = find_symbol(name_token)
+
+    if symbol == NULL_SYMBOL:
+        runtime_error(s_undefined_symbol)
+
+    bind_symbol(node, symbol)
 
 # Processes the operands of a binary expression.
 def symbolize_binary(node: int) -> None:
-    pass
+    # op  = get_node_a
+    left = get_node_b(node)
+    right = get_node_c(node)
+
+    symbolize_expression(left)
+    symbolize_expression(right)
 
 # Processes the operand of a unary expression.
 def symbolize_unary(node: int) -> None:
-    pass
+    # op = get_node_a
+    unary = get_node_b(node)
+    symbolize_expression(unary)
 
 # Processes the destination and value of an assignment.
 def symbolize_assignment(node: int) -> None:
-    pass
+    destination_node = get_node_a(node)
+    value_node = get_node_b(node)
+    # op_token = get_node_c
+
+    symbolize_expression(destination_node)
+    symbolize_expression(value_node)
 
 # Processes a function call's callee and arguments.
 def symbolize_call(node: int) -> None:
-    pass
+    callee_node = get_node_a(node)
+    argument_list = get_node_b(node)
+
+    symbolize_expression(callee_node)
+    symbolize_arguments(argument_list)
+
+    symbol = get_bound_symbol(callee_node)
+    bind_symbol(node, symbol)
 
 # Processes the expressions contained within an argument list.
 def symbolize_arguments(node: int) -> None:
-    pass
+    current = node
+    while current != NULL_NODE:
+        symbolize_expression(get_node_a(current))
+        current = get_node_b(current)
 
 # Processes the array and index expressions.
 def symbolize_index(node: int) -> None:
-    pass
+    array_node = get_node_a(node)
+    index_node = get_node_b(node)
 
-# Processes the object expression of a member access.
-def symbolize_member_access(node: int) -> None:
-    pass
+    symbolize_expression(array_node)
+    symbolize_expression(index_node)
 
 # TARGET INDEX MANAGEMENT -----------------------------------------------------
 
 # Assigns function indices with imported functions appearing first.
 def assign_function_indices() -> None:
-    pass
+    global function_count, import_count
+
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    index = 0
+
+    # First pass: imported functions (they come first in WebAsm order)
+    symbol = 1
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            if get_symbol_flags(symbol) & FLAG_IMPORT:
+                set_symbol_index(symbol, index)
+                index += 1
+        symbol += 1
+
+    import_count = index
+
+    # Second pass: defined functions 
+    symbol = 1
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            if not (get_symbol_flags(symbol) & FLAG_IMPORT):
+                set_symbol_index(symbol, index)
+                index += 1
+        symbol += 1
+
+    function_count = index - import_count
 
 # Assigns WebAssembly global indices to global variables.
 def assign_global_indices() -> None:
-    pass
+    global global_count
+
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    symbol = 1
+    index = 0
+
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_GLOBAL:
+            set_symbol_index(symbol, index)
+            index += 1
+
+        symbol += 1
+
+    global_count = index
+
+# Determines whether a scope is contained within another scope.
+def is_scope_within(scope: int, parent: int) -> bool:
+    while True:
+        if scope == parent:
+            return True
+        if scope == GLOBAL_SCOPE:
+            return False
+        scope = get_scope_parent(scope)
 
 # Assigns local indices to a function's parameters and local variables.
 def assign_local_indices(function: int) -> None:
-    pass
+    global local_count
+
+    function_scope = get_symbol_declaration(function)
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    symbol = 1
+    index = 0
+
+    while symbol < symbol_count:
+        kind = get_symbol_kind(symbol)
+
+        if kind == SYMBOL_PARAMETER or kind == SYMBOL_LOCAL:
+            scope = get_symbol_scope(symbol)
+            if is_scope_within(scope, function_scope):
+                set_symbol_index(symbol, index)
+                index += 1
+        symbol += 1
+    local_count = index
 
 # DEBUGGING -------------------------------------------------------------------
 
 # Prints the contents of an individual symbol.
 def print_symbol(symbol: int) -> None:
-    pass
+    kind = get_symbol_kind(symbol)
+    flags = get_symbol_flags(symbol)
+    name = get_symbol_name(symbol)
+    type_node = get_symbol_type(symbol)
+    declaration = get_symbol_declaration(symbol)
+    scope = get_symbol_scope(symbol)
+    index = get_symbol_index(symbol)
+
+    print("Symbol", symbol, "{")
+    print("    kind:", kind)
+    print("    flags:", flags)
+
+    print("    name: ", end="")
+    print_token(name)
+
+    print("    type:", type_node)
+    print("    declaration:", declaration)
+    print("    scope:", scope)
+
+    if index == INVALID_INDEX:
+        print("    index: INVALID")
+    else:
+        print("    index:", index)
+
+    print("}")
 
 # Prints all allocated symbols.
 def print_symbol_table() -> None:
-    pass
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+
+    print("Symbol Table:")
+    print("Symbol count:", symbol_count - 1)
+
+    symbol = 1
+
+    while symbol < symbol_count:
+        print_symbol(symbol)
+        symbol += 1
 
 # -----------------------------------------------------------------------------
-# Compiler
+# Codegen
 # -----------------------------------------------------------------------------
-def compile():
+def codegen():
     pass
 
 # -----------------------------------------------------------------------------
@@ -1906,7 +2261,8 @@ def main():
     lex()
     parse()
     symbolize()
-    compile()
+    print_symbol_table()
+    codegen()
 
 def _start():
     handle_cli_input()
