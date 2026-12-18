@@ -103,6 +103,7 @@ s_print_symbol_s10 = "    index: \0"
 s_print_symbol_s11 = "}\0"
 s_print_symbol_table_s1 = "Symbol Table:\0"
 s_print_symbol_table_s2 = "Symbol count:\0"
+s_unsupported_type = "Codegen error, Unsupported type.\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -266,14 +267,6 @@ def equals7(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int
 def equals8(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int) -> int:
     if length != 8 or index < 0 or index + 8 > stack_length: return 0
     return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 and source_buffer[index + 7] == c8 else 0
-
-def equals9(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int) -> int:
-    if length != 9 or index < 0 or index + 9 > stack_length: return 0
-    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 and source_buffer[index + 7] == c8 and source_buffer[index + 8] == c9 else 0
-
-def equals10(index: int, length: int, c1: int, c2: int, c3: int, c4: int, c5: int, c6: int, c7: int, c8: int, c9: int, c10: int) -> int:
-    if length != 10 or index < 0 or index + 10 > stack_length: return 0
-    return 1 if source_buffer[index] == c1 and source_buffer[index + 1] == c2 and source_buffer[index + 2] == c3 and source_buffer[index + 3] == c4 and source_buffer[index + 4] == c5 and source_buffer[index + 5] == c6 and source_buffer[index + 6] == c7 and source_buffer[index + 7] == c8 and source_buffer[index + 8] == c9 and source_buffer[index + 9] == c10 else 0
 
 # -----------------------------------------------------------------------------
 # Lexer
@@ -535,8 +528,8 @@ def isKeyword(index: int, length: int) -> int:
 
 def isType(index: int, length: int) -> int:
     # char, void, float, double, int, long
-    if equals4(index, length, ord('c'), ord('h'), ord('a'), ord('r')):
-        return other_builtin_type
+    #if equals4(index, length, ord('c'), ord('h'), ord('a'), ord('r')):
+    #    return other_builtin_type
     if equals4(index, length, ord('v'), ord('o'), ord('i'), ord('d')):
         return other_builtin_type
     if equals5(index, length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
@@ -2290,7 +2283,133 @@ def print_symbol_table() -> None:
 # -----------------------------------------------------------------------------
 # Codegen
 # -----------------------------------------------------------------------------
+
+TYPE_VOID = 0
+TYPE_I32 = 1
+TYPE_I64 = 2
+TYPE_F32 = 3
+TYPE_F64 = 4
+
+def emit(char: int) -> None:
+    print(chr(char), end='') # for now
+def emit_integer(num: int) -> None:
+    print(num, end='') # for now
+def emit_floating(num: int) -> None:
+    print(num, end='') # for now
+
 def codegen():
+    declaration_list = get_node_a(root_node)
+
+    current_node = declaration_list
+    while current_node != NULL_NODE:
+        generate_declaration(get_node_a(current_node))
+        current_node = get_node_b(current_node)
+
+def generate_declaration(node: int) -> None:
+    type_id = get_node_type(node)
+
+    if type_id == NODE_VARIABLE:
+        generate_variable(node)
+    elif type_id == NODE_FUNCTION:
+        generate_function(node)
+
+def generate_variable(node: int) -> None:
+    type_node = get_node_a(node)
+    name_token = get_node_b(node)
+    initializer_node = get_node_c(node)
+
+    wal_push_to_stack(type_node, 15, 0, 0)
+    emit(ord(' '))
+    wal_local_set(name_token)
+
+def generate_function(node: int) -> None:
+    pass
+
+def wal_push_to_stack(type_node, number, float32, float64) -> None:
+    type_token = get_node_a(type_node)
+    start = get_token_start(type_token)
+    length = get_token_length(type_token)
+    wasm_type = 0
+
+    if equals5(start, length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
+        emit(ord('f'))
+        emit(ord('3'))
+        emit(ord('2'))
+        wasm_type = TYPE_F32
+    elif equals6(start, length, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
+        emit(ord('f'))
+        emit(ord('6'))
+        emit(ord('4'))
+        wasm_type = TYPE_F64
+    elif equals3(start, length, ord('i'), ord('n'), ord('t')):
+        emit(ord('i'))
+        emit(ord('3'))
+        emit(ord('2'))
+        wasm_type = TYPE_I32
+    elif equals4(start, length, ord('l'), ord('o'), ord('n'), ord('g')):
+        emit(ord('i'))
+        emit(ord('6'))
+        emit(ord('4'))
+        wasm_type = TYPE_I64
+    else:
+        runtime_error(s_unsupported_type)
+
+    emit(ord('.'))
+    emit(ord('c'))
+    emit(ord('o'))
+    emit(ord('n'))
+    emit(ord('s'))
+    emit(ord('t'))
+    emit(ord(' '))
+    if wasm_type == TYPE_I32 or wasm_type == TYPE_I64:
+        emit(ord('s'))
+        emit(ord('l'))
+        emit(ord('e'))
+        emit(ord('b'))
+        emit(ord(' '))
+        emit_integer(number)
+    if wasm_type == TYPE_F32:
+        emit(ord('f'))
+        emit(ord('l'))
+        emit(ord('o'))
+        emit(ord('a'))
+        emit(ord('t'))
+        emit(ord('3'))
+        emit(ord('2'))
+        emit(ord(' '))
+        emit_floating(number)
+    if wasm_type == TYPE_F64:
+        emit(ord('f'))
+        emit(ord('l'))
+        emit(ord('o'))
+        emit(ord('a'))
+        emit(ord('t'))
+        emit(ord('6'))
+        emit(ord('4'))
+        emit(ord(' '))
+        emit_floating(number)
+    
+def wal_local_set(name_token: int) -> None:
+    emit(ord('l'))
+    emit(ord('o'))
+    emit(ord('c'))
+    emit(ord('a'))
+    emit(ord('l'))
+    emit(ord('.'))
+    emit(ord('s'))
+    emit(ord('e'))
+    emit(ord('t'))
+    emit(ord(' '))
+    emit(ord('$'))
+    
+    start = get_token_start(name_token)
+    end = get_token_length(name_token) + start
+    index = start
+    while index < end:
+        emit(source_buffer[index])
+        index += 1
+
+def codegen_expression(node: int) -> None:
     pass
 
 # -----------------------------------------------------------------------------
@@ -2299,11 +2418,11 @@ def codegen():
 
 def main():
     lex()
-    print_lexer_buffer()
+    #print_lexer_buffer()
     parse()
-    print_ast(root_node)
+    #print_ast(root_node)
     symbolize()
-    print_symbol_table()
+    #print_symbol_table()
     codegen()
 
 def _start():
