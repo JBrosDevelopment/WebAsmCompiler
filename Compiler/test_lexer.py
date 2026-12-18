@@ -1,7 +1,7 @@
-"""Compare the WAL lexer directly against PythonTesting/Compiler.py.
+"""Compare the WAL lexer and parser directly against PythonTesting/Compiler.py.
 
-Run with Python; requires Node.js and Wasmtime on PATH. Parser/codegen are not
-executed. Extra exports are added only to a temporary test module.
+Run with Python, Node.js and Wasmtime on PATH. Extra exports are added only
+to a temporary test module.
 """
 import importlib.util
 import json
@@ -12,6 +12,32 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def parser_inputs():
+    yield from [
+        '', '// comment only', (ROOT / 'PythonTesting/compiler-input.cweb').read_text(),
+        'int char = 1;', 'char x;', 'const int a = 0; float b; double c; long d;',
+        'import int external(int a, double b); export void wrapper() { external(1, 2.5); }',
+        'int f(); void g() {} int h(int n) { return n; }',
+        'int f(int n) { while (n > 0) { if (n == 2) return n; else n--; } return 0; }',
+        'void f() { { const int n = 1; } if (a) if (b) f(); else g(); return; }',
+        'int a[]; int b[2][1 + 3]; int f() { b[i][j] = a[k]; return b[i][j]; }',
+        'int f() { a = b = c; ++i; i++; --j; j--; return calls()(a, b + 1)[0]; }',
+        'int f() { return (x + 2) * -y / 3; }', 'int f() { return !~*&x; }',
+        'int f() { return "a b"; }', "int x = 'a';", 'int x = 1 /* foo */ + 2;',
+        'int', 'int 3;', 'int a', 'int a =', 'int a = ;', 'void f(',
+        'int f(int) {}', 'import int f() {}', 'int a[1;', 'void f() {',
+        'int f() { return (1; }', 'int f() { g(1,); }', 'int f() { x += 1; }',
+        'void f() { break; }', 'if (1) {}', 'const', 'int a = x[ ];',
+        'int a = 3.2.1;', 'int a = "oops', '/*',
+    ]
+    operators = '= || && | ^ & == != < > <= >= << >> + - * / %'.split()
+    for first in operators:
+        for second in operators:
+            yield f'int x = a {first} b {second} c;'
+    # A flat expression exhausts the AST memory without deep recursion.
+    yield 'int x = ' + ' + '.join(['1'] * 32768) + ';'
 
 
 def run(*args):
@@ -73,7 +99,7 @@ def main():
     for value in range(128):
         for name in ('getOperator', 'isWhiteSpace', 'isIdentifierStart', 'isNumberStart', 'isHexDigit'):
             case(bytes([value]), name, [0])
-    for width in range(2, 11):
+    for width in range(2, 9):  # The current Python lexer defines equals2 through equals8.
         word = 'abcdefghij'[:width]
         for index, length, chars in [
             (0, width, word), (0, width - 1, word), (0, width, word[:-1] + 'z'),
@@ -112,11 +138,21 @@ def main():
         case(''.join(randomizer.choice('a0_ .+/*#\n\t\\\'"=;') for _ in range(randomizer.randrange(1, 40))))
     case('a ' * (1048576 // 6 + 1))  # Exhaust the actual 1 MiB token buffer.
 
+    lexer_cases = len(tests)
+    for text in parser_inputs():
+        case(text, 'parse')
+
     output = []
     reference.print_string = lambda value: output.append(value.split('\0', 1)[0])
     reference.print_i32 = lambda value: output.append(str(value))
     reference.print_char = lambda value: output.append(chr(value & 255))
     for test in tests:
+        parsing = test['function'] == 'parse'
+        if parsing:
+            # Each source file starts in a fresh module. Clear old lookahead at EOF.
+            reference.lexer_buffer[:reference.lexer_stack_pointer] = [0] * reference.lexer_stack_pointer
+            reference.token_index = reference.root_node = 0
+            reference.parser_pointer = reference.NODE_LENGTH
         reference.source_buffer = test['source']
         reference.stack_length = len(test['source'])
         reference.lexer_stack_length = test.get('capacity', 1048576)
@@ -128,7 +164,11 @@ def main():
         result = None
         status = 0
         try:
+            if parsing:
+                reference.lex()
             result = getattr(reference, test['function'])(*test['args'])
+            if parsing:
+                reference.print_ast(reference.root_node)
         except SystemExit as error:
             status = error.code
         test['expected'] = dict(
@@ -138,6 +178,9 @@ def main():
             pointer=reference.lexer_stack_pointer, count=reference.token_count,
             bytes=bytes(reference.lexer_buffer[:reference.lexer_stack_pointer]).hex(),
         )
+        if parsing:
+            test['expected'].update(index=reference.token_index, root=reference.root_node,
+                                    ast=bytes(reference.parser_buffer[:reference.parser_pointer]).hex())
 
     node_script = r'''
 const fs = require('node:fs'), assert = require('node:assert/strict');
@@ -168,11 +211,21 @@ instance = new WebAssembly.Instance(moduleObject, imports);
 const data = new DataView(instance.exports.memory.buffer);
 const source = new Uint8Array(instance.exports.test_source.buffer);
 const lexer = Buffer.from(instance.exports.test_lexer.buffer);
+const parser = Buffer.from(instance.exports.test_parser.buffer);
 const get = name => data.getUint32(payload.globals[name], true);
 const set = (name, value) => data.setUint32(payload.globals[name], value, true);
 for (const [name, value] of Object.entries(payload.tokens)) assert.equal(get(name), value, name);
+assert.equal(get('parser_pointer'), 16);
+assert.equal(get('parser_stack_length'), parser.length);
 for (let i = 0; i < payload.tests.length; i++) {
     const test = payload.tests[i];
+    const parsing = test.function === 'parse';
+    if (parsing) {
+        lexer.fill(0, 0, get('lexer_stack_pointer'));
+        set('token_index', 0);
+        set('root_node', 0);
+        set('parser_pointer', 16);
+    }
     source.fill(0); source.set(test.source);
     const initial = test.initial_bytes || [];
     lexer.set(initial);
@@ -182,10 +235,16 @@ for (let i = 0; i < payload.tests.length; i++) {
     set('token_count', test.token_count || 0);
     stderr = '';
     let result = null, status = 0;
-    try { result = instance.exports['test_' + test.function](...test.args) ?? null; }
+    try {
+        if (parsing) instance.exports.test_lex();
+        result = instance.exports['test_' + test.function](...test.args) ?? null;
+        if (parsing) instance.exports.test_print_ast(get('root_node'), 0);
+    }
     catch (error) { if (error instanceof Exit) status = error.status; else throw error; }
     const actual = {result, status, stderr, pointer: get('lexer_stack_pointer'),
                     count: get('token_count'), bytes: lexer.subarray(0, get('lexer_stack_pointer')).toString('hex')};
+    if (parsing) Object.assign(actual, {index: get('token_index'), root: get('root_node'),
+        ast: parser.subarray(0, get('parser_pointer')).toString('hex')});
     // WebAssembly i32 results are exposed as signed JS integers.
     if (typeof test.expected.result === 'number' || typeof test.expected.result === 'boolean')
         test.expected.result = Number(test.expected.result) | 0;
@@ -195,7 +254,8 @@ for (let i = 0; i < payload.tests.length; i++) {
         throw error;
     }
 }
-console.log('Matched Python for ' + payload.tests.length + ' lexer/helper scenarios, including token bytes, counters, and diagnostics.');
+console.log('Matched Python for ' + payload.lexerCases + ' lexer cases and ' +
+    (payload.tests.length - payload.lexerCases) + ' parser cases, including AST bytes, debug output and diagnostics.');
 '''
     with tempfile.TemporaryDirectory(prefix='.lexer-test-', dir=ROOT) as directory:
         temporary = Path(directory)
@@ -207,13 +267,14 @@ console.log('Matched Python for ' + payload.tests.length + ' lexer/helper scenar
         exports = '\n'.join(f'    define_export test_{name} FUNCTION_KIND $f_{name}'
                             for name in sorted({test['function'] for test in tests}))
         exports += '\n    define_export test_source MEMORY_KIND $m_source\n    define_export test_lexer MEMORY_KIND $m_lexer\n'
+        exports += '    define_export test_parser MEMORY_KIND $m_parser\n    define_export test_print_ast FUNCTION_KIND $f_print_ast\n'
         position = source.index('SECTION_END', source.index('SECTION SECTION_EXPORT'))
         instrumented = temporary / 'compiler.wal'
         instrumented.write_text(source[:position] + exports + source[position:])
         binary = temporary / 'compiler.wasm'
         run('wasmtime', 'run', '--dir', '.', relative(assembler), relative(instrumented), relative(binary))
         payload = temporary / 'cases.json'
-        payload.write_text(json.dumps(dict(globals=globals_map, tokens=token_values, tests=tests)))
+        payload.write_text(json.dumps(dict(globals=globals_map, tokens=token_values, tests=tests, lexerCases=lexer_cases)))
         driver = temporary / 'compare.cjs'
         driver.write_text(node_script)
         print(run('node', str(driver), str(payload), str(binary)).decode(), end='')

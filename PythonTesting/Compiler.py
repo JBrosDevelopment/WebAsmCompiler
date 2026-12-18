@@ -2284,132 +2284,490 @@ def print_symbol_table() -> None:
 # Codegen
 # -----------------------------------------------------------------------------
 
+# -----------------------------------------------------------------------------
+# Codegen
+# -----------------------------------------------------------------------------
+
+# CONSTANTS -------------------------------------------------------------------
+
 TYPE_VOID = 0
 TYPE_I32 = 1
 TYPE_I64 = 2
 TYPE_F32 = 3
 TYPE_F64 = 4
 
+SECTION_TYPE = 1
+SECTION_IMPORT = 2
+SECTION_FUNCTION = 3
+SECTION_MEMORY = 5
+SECTION_GLOBAL = 6
+SECTION_EXPORT = 7
+SECTION_CODE = 10
+SECTION_DATA = 11
+SECTION_CUSTOM = 0
+
+# BUFFERS ---------------------------------------------------------------------
+
+codegen_type_buffer = []
+codegen_import_buffer = []
+codegen_function_buffer = []
+codegen_memory_buffer = []
+codegen_global_buffer = []
+codegen_export_buffer = []
+codegen_code_buffer = []
+codegen_locals_buffer = []
+codegen_data_buffer = []
+codegen_custom_buffer = []
+
+codegen_output_buffer = []
+
+# STATE -----------------------------------------------------------------------
+
+codegen_current_section = 0
+codegen_current_function = NULL_SYMBOL
+codegen_current_return_type = TYPE_VOID
+codegen_control_depth = 0
+
+# OUTPUT EMISSION -------------------------------------------------------------
+
+# Emits a single character into the active output buffer.
 def emit(char: int) -> None:
-    print(chr(char), end='') # for now
-def emit_integer(num: int) -> None:
-    print(num, end='') # for now
-def emit_floating(num: int) -> None:
-    print(num, end='') # for now
+    pass
 
-def codegen():
-    declaration_list = get_node_a(root_node)
+# Emits a sequence of characters.
+def emit_string(string: str) -> None:
+    pass
 
-    current_node = declaration_list
-    while current_node != NULL_NODE:
-        generate_declaration(get_node_a(current_node))
-        current_node = get_node_b(current_node)
+# Emits the textual representation of an integer.
+def emit_integer(number: int) -> None:
+    pass
 
+# Emits the textual representation of a floating-point number.
+def emit_floating(number: float) -> None:
+    pass
+
+# Emits the original source text associated with a lexer token.
+def emit_token(token: int) -> None:
+    pass
+
+# Emits a newline character.
+def emit_newline() -> None:
+    pass
+
+# Emits a space character.
+def emit_space() -> None:
+    pass
+
+# Changes the active output section.
+def set_output_section(section: int) -> None:
+    pass
+
+# TYPE MANAGEMENT -------------------------------------------------------------
+
+# Converts an AST type node into a WebAssembly value type.
+def get_wasm_type(type_node: int) -> int:
+    pass
+
+# Returns the WebAssembly type associated with a variable or parameter symbol.
+def get_symbol_wasm_type(symbol: int) -> int:
+    pass
+
+# Returns the WebAssembly return type of a function symbol.
+def get_function_return_type(symbol: int) -> int:
+    pass
+
+# Determines the resulting WebAssembly type of an expression.
+def get_expression_type(node: int) -> int:
+    pass
+
+# Determines the WebAssembly type of a literal.
+def get_literal_type(node: int) -> int:
+    pass
+
+# Determines the common operand type of a binary expression.
+def get_common_type(left_type: int, right_type: int) -> int:
+    pass
+
+# Determines whether a WebAssembly type is an integer type.
+def is_integer_type(type_id: int) -> bool:
+    pass
+
+# Determines whether a WebAssembly type is a floating-point type.
+def is_floating_type(type_id: int) -> bool:
+    pass
+
+# Emits the textual representation of a WebAssembly value type.
+def emit_type(type_id: int) -> None:
+    pass
+
+# Generates instructions to convert a value between WebAssembly types.
+def generate_conversion(source_type: int, target_type: int) -> None:
+    pass
+
+# WAL INSTRUCTIONS ------------------------------------------------------------
+
+# Emits a typed WebAssembly instruction.
+def wal_instruction(type_id: int, instruction: str) -> None:
+    pass
+
+# Emits an integer constant instruction.
+def wal_const_integer(type_id: int, value: int) -> None:
+    pass
+
+# Emits a floating-point constant instruction.
+def wal_const_floating(type_id: int, value: float) -> None:
+    pass
+
+# Emits an instruction to retrieve a local variable.
+def wal_local_get(index: int) -> None:
+    pass
+
+# Emits an instruction to store a local variable.
+def wal_local_set(index: int) -> None:
+    pass
+
+# Emits an instruction to store a local variable while preserving its value.
+def wal_local_tee(index: int) -> None:
+    pass
+
+# Emits an instruction to retrieve a global variable.
+def wal_global_get(index: int) -> None:
+    pass
+
+# Emits an instruction to store a global variable.
+def wal_global_set(index: int) -> None:
+    pass
+
+# Emits a function call instruction.
+def wal_call(index: int) -> None:
+    pass
+
+# Emits a function return instruction.
+def wal_return() -> None:
+    pass
+
+# Emits an instruction to discard the top stack value.
+def wal_drop() -> None:
+    pass
+
+# Emits an instruction to load a value from linear memory.
+def wal_load(type_id: int, alignment: int, offset: int) -> None:
+    pass
+
+# Emits an instruction to store a value into linear memory.
+def wal_store(type_id: int, alignment: int, offset: int) -> None:
+    pass
+
+# Emits the beginning of a structured block.
+def wal_block(type_id: int = TYPE_VOID) -> None:
+    pass
+
+# Emits the beginning of a structured loop.
+def wal_loop(type_id: int = TYPE_VOID) -> None:
+    pass
+
+# Emits the beginning of a conditional block.
+def wal_if(type_id: int = TYPE_VOID) -> None:
+    pass
+
+# Emits the alternative branch of a conditional block.
+def wal_else() -> None:
+    pass
+
+# Emits an unconditional branch to a relative control depth.
+def wal_br(depth: int) -> None:
+    pass
+
+# Emits a conditional branch to a relative control depth.
+def wal_br_if(depth: int) -> None:
+    pass
+
+# Emits the end of a structured control block.
+def wal_end() -> None:
+    pass
+
+# WAL SECTION MANAGEMENT ------------------------------------------------------
+
+# Emits the WAL module header.
+def wal_section_header() -> None:
+    pass
+
+# Emits the beginning of a WAL section.
+def wal_section_begin(section: int) -> None:
+    pass
+
+# Emits the end of a WAL section.
+def wal_section_end() -> None:
+    pass
+
+# Emits a function type definition from a signature node.
+def wal_define_type(signature: int) -> None:
+    pass
+
+# Emits an imported function definition.
+def wal_define_import(symbol: int) -> None:
+    pass
+
+# Emits a defined function entry.
+def wal_define_function(symbol: int) -> None:
+    pass
+
+# Emits a global variable definition.
+def wal_define_global(symbol: int) -> None:
+    pass
+
+# Emits an exported symbol definition.
+def wal_define_export(symbol: int) -> None:
+    pass
+
+# Emits a linear memory definition.
+def wal_define_memory(minimum: int, maximum: int = -1) -> None:
+    pass
+
+# Emits the beginning of a function code definition.
+def wal_define_code(symbol: int) -> None:
+    pass
+
+# Emits the end of a function code definition.
+def wal_code_end() -> None:
+    pass
+
+# Emits the local variable declarations belonging to a function.
+def wal_define_locals(function: int) -> None:
+    pass
+
+# SYMBOL ACCESS ---------------------------------------------------------------
+
+# Generates an instruction to retrieve the value of a symbol.
+def generate_symbol_get(symbol: int) -> None:
+    pass
+
+# Generates an instruction to store a value in a symbol.
+def generate_symbol_set(symbol: int) -> None:
+    pass
+
+# Generates instructions to retrieve the address of an addressable symbol.
+def generate_symbol_address(symbol: int) -> None:
+    pass
+
+# PROGRAM GENERATION ----------------------------------------------------------
+
+# Initializes codegen and generates the complete WAL module.
+def codegen() -> None:
+    pass
+
+# Traverses the root node and generates the program's declarations.
+def generate_program(node: int) -> None:
+    pass
+
+# Generates the module's function type definitions.
+def generate_type_section() -> None:
+    pass
+
+# Generates the module's imported function definitions.
+def generate_import_section() -> None:
+    pass
+
+# Generates the module's defined function entries.
+def generate_function_section() -> None:
+    pass
+
+# Generates the module's linear memory definitions.
+def generate_memory_section() -> None:
+    pass
+
+# Generates the module's global variable definitions.
+def generate_global_section() -> None:
+    pass
+
+# Generates the module's exported symbol definitions.
+def generate_export_section() -> None:
+    pass
+
+# Generates the module's function bodies.
+def generate_code_section() -> None:
+    pass
+
+# Generates the module's initialized memory data.
+def generate_data_section() -> None:
+    pass
+
+# DECLARATION GENERATION ------------------------------------------------------
+
+# Determines and generates the specified declaration.
 def generate_declaration(node: int) -> None:
-    type_id = get_node_type(node)
+    pass
 
-    if type_id == NODE_VARIABLE:
-        generate_variable(node)
-    elif type_id == NODE_FUNCTION:
-        generate_function(node)
-
-def generate_variable(node: int) -> None:
-    type_node = get_node_a(node)
-    name_token = get_node_b(node)
-    initializer_node = get_node_c(node)
-
-    wal_push_to_stack(type_node, 15, 0, 0)
-    emit(ord(' '))
-    wal_local_set(name_token)
-
+# Generates a function's code definition and body.
 def generate_function(node: int) -> None:
     pass
 
-def wal_push_to_stack(type_node, number, float32, float64) -> None:
-    type_token = get_node_a(type_node)
-    start = get_token_start(type_token)
-    length = get_token_length(type_token)
-    wasm_type = 0
+# Generates a function's parameter and return type information.
+def generate_signature(node: int) -> None:
+    pass
 
-    if equals5(start, length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
-        emit(ord('f'))
-        emit(ord('3'))
-        emit(ord('2'))
-        wasm_type = TYPE_F32
-    elif equals6(start, length, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
-        emit(ord('f'))
-        emit(ord('6'))
-        emit(ord('4'))
-        wasm_type = TYPE_F64
-    elif equals3(start, length, ord('i'), ord('n'), ord('t')):
-        emit(ord('i'))
-        emit(ord('3'))
-        emit(ord('2'))
-        wasm_type = TYPE_I32
-    elif equals4(start, length, ord('l'), ord('o'), ord('n'), ord('g')):
-        emit(ord('i'))
-        emit(ord('6'))
-        emit(ord('4'))
-        wasm_type = TYPE_I64
-    else:
-        runtime_error(s_unsupported_type)
+# Generates the parameter types contained within a signature.
+def generate_parameters(node: int) -> None:
+    pass
 
-    emit(ord('.'))
-    emit(ord('c'))
-    emit(ord('o'))
-    emit(ord('n'))
-    emit(ord('s'))
-    emit(ord('t'))
-    emit(ord(' '))
-    if wasm_type == TYPE_I32 or wasm_type == TYPE_I64:
-        emit(ord('s'))
-        emit(ord('l'))
-        emit(ord('e'))
-        emit(ord('b'))
-        emit(ord(' '))
-        emit_integer(number)
-    if wasm_type == TYPE_F32:
-        emit(ord('f'))
-        emit(ord('l'))
-        emit(ord('o'))
-        emit(ord('a'))
-        emit(ord('t'))
-        emit(ord('3'))
-        emit(ord('2'))
-        emit(ord(' '))
-        emit_floating(number)
-    if wasm_type == TYPE_F64:
-        emit(ord('f'))
-        emit(ord('l'))
-        emit(ord('o'))
-        emit(ord('a'))
-        emit(ord('t'))
-        emit(ord('6'))
-        emit(ord('4'))
-        emit(ord(' '))
-        emit_floating(number)
-    
-def wal_local_set(name_token: int) -> None:
-    emit(ord('l'))
-    emit(ord('o'))
-    emit(ord('c'))
-    emit(ord('a'))
-    emit(ord('l'))
-    emit(ord('.'))
-    emit(ord('s'))
-    emit(ord('e'))
-    emit(ord('t'))
-    emit(ord(' '))
-    emit(ord('$'))
-    
-    start = get_token_start(name_token)
-    end = get_token_length(name_token) + start
-    index = start
-    while index < end:
-        emit(source_buffer[index])
-        index += 1
+# Generates the type of an individual function parameter.
+def generate_parameter(node: int) -> None:
+    pass
 
-def codegen_expression(node: int) -> None:
+# Generates the local declarations belonging to a function.
+def generate_locals(function: int) -> None:
+    pass
+
+# Generates a local variable's initialization.
+def generate_variable(node: int) -> None:
+    pass
+
+# Generates a global variable and its initializer.
+def generate_global(node: int) -> None:
+    pass
+
+# STATEMENT GENERATION --------------------------------------------------------
+
+# Generates all statements contained within a block.
+def generate_block(node: int) -> None:
+    pass
+
+# Determines and generates the specified statement.
+def generate_statement(node: int) -> None:
+    pass
+
+# Generates an if statement and its optional else branch.
+def generate_if(node: int) -> None:
+    pass
+
+# Generates a while loop and its condition.
+def generate_while(node: int) -> None:
+    pass
+
+# Generates a function return statement.
+def generate_return(node: int) -> None:
+    pass
+
+# Generates an expression statement and discards any resulting value.
+def generate_expression_statement(node: int) -> None:
+    pass
+
+# Generates an expression normalized to a WebAssembly i32 condition.
+def generate_condition(node: int) -> None:
+    pass
+
+# EXPRESSION GENERATION -------------------------------------------------------
+
+# Determines and generates the specified expression.
+def generate_expression(node: int) -> None:
+    pass
+
+# Generates a literal value on the WebAssembly stack.
+def generate_literal(node: int) -> None:
+    pass
+
+# Generates the value referenced by an identifier.
+def generate_identifier(node: int) -> None:
+    pass
+
+# Generates a binary expression and its operands.
+def generate_binary(node: int) -> None:
+    pass
+
+# Generates the instruction associated with a binary operator.
+def generate_binary_operator(operator: int, type_id: int) -> None:
+    pass
+
+# Generates a unary expression and its operand.
+def generate_unary(node: int) -> None:
+    pass
+
+# Generates the instructions associated with a unary operator.
+def generate_unary_operator(operator: int, type_id: int) -> None:
+    pass
+
+# Generates an assignment expression while preserving its resulting value.
+def generate_assignment(node: int) -> None:
+    pass
+
+# Generates a function call and its arguments.
+def generate_call(node: int) -> None:
+    pass
+
+# Generates the arguments passed to a function.
+def generate_arguments(node: int, function: int) -> None:
+    pass
+
+# Generates an indexed memory access.
+def generate_index(node: int) -> None:
+    pass
+
+# Generates the memory address of an indexed expression.
+def generate_index_address(node: int) -> None:
+    pass
+
+# Generates the address of an assignable memory expression.
+def generate_address(node: int) -> None:
+    pass
+
+# Generates a short-circuit logical AND expression.
+def generate_logical_and(node: int) -> None:
+    pass
+
+# Generates a short-circuit logical OR expression.
+def generate_logical_or(node: int) -> None:
+    pass
+
+# LITERAL CONVERSION ----------------------------------------------------------
+
+# Converts an integer literal token into an integer value.
+def token_to_integer(token: int) -> int:
+    pass
+
+# Converts a decimal literal token into a floating-point value.
+def token_to_floating(token: int) -> float:
+    pass
+
+# Converts a character literal token into its integer value.
+def token_to_character(token: int) -> int:
+    pass
+
+# Stores a string literal in linear memory and returns its address.
+def generate_string_literal(token: int) -> int:
+    pass
+
+# OUTPUT ASSEMBLY -------------------------------------------------------------
+
+# Appends a completed section buffer to the final output buffer.
+def append_section(section: int) -> None:
+    pass
+
+# Combines all generated sections in their required order.
+def assemble_output() -> None:
+    pass
+
+# Writes the completed WAL output to the destination file.
+def write_output() -> None:
+    pass
+
+# ERROR HANDLING --------------------------------------------------------------
+
+# Reports a code generation error associated with an AST node.
+def codegen_error(node: int, error_id: int) -> None:
+    pass
+
+# DEBUGGING -------------------------------------------------------------------
+
+# Prints the contents of an individual codegen section.
+def print_codegen_section(section: int) -> None:
+    pass
+
+# Prints the contents of every generated section.
+def print_codegen_sections() -> None:
+    pass
+
+# Prints the completed WAL output.
+def print_codegen_output() -> None:
     pass
 
 # -----------------------------------------------------------------------------

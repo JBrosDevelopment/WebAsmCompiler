@@ -1,9 +1,101 @@
-; Compiler 0.0: CLI, runtime helpers, and Python lexer translation.
-; Parser and code generation remain TODOs.
+; Compiler 0.0: CLI, runtime helpers, lexer and parser.
+; Symbol resolution and code generation remain TODOs.
 
 #l_global 66
 #l_read 64
 #UINT32_MAX 4294967295
+
+; Parser record sizes, node types, field offsets, flags and precedence.
+#PARSER_CAPACITY 1048576
+#TOKEN_LENGTH 6
+#NODE_LENGTH 16
+#NULL_NODE 0
+#INVALID_TOKEN 4294967295
+
+#NODE_PROGRAM 1
+#NODE_LIST 2
+#NODE_FUNCTION 3
+#NODE_SIGNATURE 4
+#NODE_PARAMETER 5
+#NODE_BLOCK 6
+#NODE_VARIABLE 7
+#NODE_ASSIGNMENT 8
+#NODE_BINARY 9
+#NODE_UNARY 10
+#NODE_LITERAL 11
+#NODE_IDENTIFIER 12
+#NODE_RETURN 13
+#NODE_IF 14
+#NODE_WHILE 15
+#NODE_CALL 16
+#NODE_TYPE 17
+#NODE_INDEX 18
+#NODE_ARRAY 19
+
+#NODE_TYPE_OFFSET 0
+#NODE_FLAGS_OFFSET 1
+#NODE_A_OFFSET 4
+#NODE_B_OFFSET 8
+#NODE_C_OFFSET 12
+
+#FLAG_NONE 0
+#FLAG_CONST 1
+#FLAG_EXPORT 2
+#FLAG_IMPORT 4
+#FLAG_POSTFIX 8
+
+#PRECEDENCE_NONE 4294967295 ; -1
+#PRECEDENCE_ASSIGNMENT 0
+#PRECEDENCE_LOGICAL_OR 1
+#PRECEDENCE_LOGICAL_AND 2
+#PRECEDENCE_BITWISE_OR 3
+#PRECEDENCE_BITWISE_XOR 4
+#PRECEDENCE_BITWISE_AND 5
+#PRECEDENCE_EQUALITY 6
+#PRECEDENCE_COMPARISON 7
+#PRECEDENCE_SHIFT 8
+#PRECEDENCE_ADDITIVE 9
+#PRECEDENCE_MULTIPLICATIVE 10
+#PRECEDENCE_UNARY 11
+#PRECEDENCE_POSTFIX 12
+
+#UNEXPECTED_TOKEN 1
+#INVALID_TYPE 2
+
+; NODE STRUCTURE --------------------------------------------------------------
+; {
+;     type_id:  u8,   ; Offset 0
+;     flags:    u8,   ; Offset 1
+;     reserved: u16,  ; Offset 2
+;     a:        u32,  ; Offset 4
+;     b:        u32,  ; Offset 8
+;     c:        u32   ; Offset 12
+; }
+; Total: 16 bytes
+
+; NODE FIELD DEFINITIONS ------------------------------------------------------
+;
+; NODE TYPE         A                   B                   C
+; -----------------------------------------------------------------------------
+; NODE_PROGRAM      declaration_list    unused              unused
+; NODE_LIST         item_node           next_list_node      unused
+; NODE_FUNCTION     name_token          signature_node      body_node
+; NODE_SIGNATURE    return_type_node    parameter_list      unused
+; NODE_PARAMETER    type_node           name_token          unused
+; NODE_BLOCK        statement_list      unused              unused
+; NODE_VARIABLE     type_node           name_token          initializer_node
+; NODE_ASSIGNMENT   destination_node    value_node          operator_token
+; NODE_BINARY       operator_token      left_node           right_node
+; NODE_UNARY        operator_token      operand_node        FLAG_POSTFIX or 0
+; NODE_LITERAL      literal_token       unused              unused
+; NODE_IDENTIFIER   name_token          unused              unused
+; NODE_RETURN       expression_node     unused              unused
+; NODE_IF           condition_node      then_node           else_node
+; NODE_WHILE        condition_node      body_node           unused
+; NODE_CALL         callee_node         argument_list       unused
+; NODE_TYPE         type_token          unused              unused
+; NODE_INDEX        array_node          index_node          unused
+; NODE_ARRAY        element_type_node   size_node           unused
 
 define_globals 0 ; start globals at 0 in data memory
     i32 other_builtin_type ; = 1 
@@ -90,6 +182,12 @@ define_globals 0 ; start globals at 0 in data memory
     i32 lexer_stack_pointer
     i32 lexer_stack_length
     i32 token_count
+
+    ; Parser state. Node zero is reserved for NULL_NODE.
+    i32 token_index
+    i32 parser_pointer
+    i32 parser_stack_length
+    i32 root_node
 end
 
 ; Declare addresses only; SECTION_DATA below supplies the actual bytes.
@@ -119,7 +217,29 @@ define_strings 1000
     directory STRING_NT "Expose a working directory with --dir . (guest name . or /)"
     args_capacity STRING_NT "Command-line argument storage exceeds 32768 bytes"
     io_error STRING_NT "File input/output operation failed"
-    not_implemented STRING_NT "Compiler stages are not implemented yet"
+    not_implemented STRING_NT "Symbol resolution and code generation are not implemented yet"
+
+    ; Token quotes are printed with print_char because WAL strings are literal.
+    index_out_of_bounds STRING_NT "Index Out of Bounds."
+    expected_token_found_end_of_file STRING_NT "Expected token, found end of file."
+    parser_error_unexpected_token STRING_NT "Parser error, unexepcted token."
+    parser_error_invalid_type STRING_NT "Parser error, invalid type."
+    token_colon STRING_NT "Token: "
+    print_token_s1 STRING_NT "Token "
+    print_token_s2 STRING_NT " { type: "
+    print_token_s3 STRING_NT ", length: "
+    print_token_s4 STRING_NT ", start: "
+    print_token_s5 STRING_NT ", value: "
+    print_token_s6 STRING_NT " }"
+    print_node_s1 STRING_NT "NULL"
+    print_node_s2 STRING_NT "Node "
+    print_node_s3 STRING_NT " { type: "
+    print_node_s4 STRING_NT ", flags: "
+    print_node_s5 STRING_NT ", a: "
+    print_node_s6 STRING_NT ", b: "
+    print_node_s7 STRING_NT ", c: "
+    print_node_s8 STRING_NT " }"
+    eof STRING_NT "EOF"
 end
 
 
@@ -161,6 +281,7 @@ SECTION SECTION_TYPE
     define_type FUNCTION i32 i32 -> i32
     define_type FUNCTION i32 -> void
     define_type FUNCTION i32 -> i32
+    define_type FUNCTION void -> i32
     define_type FUNCTION void -> void
 SECTION_END
 
@@ -229,7 +350,70 @@ SECTION SECTION_FUNCTION
     define_function $t_i32_i32_i32__i32 validateLiteral
     define_function $t_i32_i32__i32 getTypeId
     define_function $t_void__void lex
+    define_function $t_i32__void print_token
+    define_function $t_void__void print_lexer_buffer
+    define_function $t_i32__i32 get_token_address
+    define_function $t_i32__i32 get_token_type
+    define_function $t_i32__i32 get_token_length
+    define_function $t_i32__i32 get_token_start
+    define_function $t_i32_i32__i32 get_token_character
+    define_function $t_void__i32 has_token
+    define_function $t_void__i32 peek_token
+    define_function $t_void__i32 peek_token_type
+    define_function $t_void__i32 peek_next_token_type
+    define_function $t_void__i32 consume_token
+    define_function $t_i32__i32 check_token
+    define_function $t_i32__i32 match_token
+    define_function $t_i32__i32 expect_token
+    define_function $t_i32__i32 parser_read_u32
+    define_function $t_i32_i32__void parser_write_u32
+    define_function $t_i32__i32 get_node_address
+    define_function $t_i32_i32_i32_i32_i32__i32 create_node
+    define_function $t_i32__i32 get_node_type
+    define_function $t_i32__i32 get_node_flags
+    define_function $t_i32__i32 get_node_a
+    define_function $t_i32__i32 get_node_b
+    define_function $t_i32__i32 get_node_c
+    define_function $t_i32_i32__void set_node_flags
+    define_function $t_i32_i32__void set_node_a
+    define_function $t_i32_i32__void set_node_b
+    define_function $t_i32_i32__void set_node_c
+    define_function $t_i32__i32 create_list
+    define_function $t_i32_i32__i32 append_list
     define_function $t_void__void parse
+    define_function $t_void__i32 parse_declaration
+    define_function $t_void__i32 parse_modifiers
+    define_function $t_void__i32 parse_type
+    define_function $t_void__i32 parse_block
+    define_function $t_void__i32 parse_statement
+    define_function $t_i32_i32_i32__i32 parse_function
+    define_function $t_i32__i32 parse_signature
+    define_function $t_void__i32 parse_parameters
+    define_function $t_void__i32 parse_parameter
+    define_function $t_i32_i32_i32__i32 parse_variable
+    define_function $t_i32__i32 parse_array
+    define_function $t_void__i32 parse_return
+    define_function $t_void__i32 parse_if
+    define_function $t_void__i32 parse_while
+    define_function $t_void__i32 parse_expression_statement
+    define_function $t_i32__i32 get_operator_precedence
+    define_function $t_i32__i32 is_right_associative
+    define_function $t_i32__i32 is_unary_operator
+    define_function $t_i32__i32 is_literal
+    define_function $t_i32__i32 parse_expression
+    define_function $t_void__i32 parse_unary
+    define_function $t_void__i32 parse_postfix
+    define_function $t_void__i32 parse_primary
+    define_function $t_void__i32 parse_literal
+    define_function $t_i32__i32 parse_index
+    define_function $t_void__i32 parse_identifier
+    define_function $t_i32__i32 parse_call
+    define_function $t_void__i32 parse_arguments
+    define_function $t_i32_i32__void parser_error
+    define_function $t_i32__void print_node
+    define_function $t_i32__void print_indent
+    define_function $t_i32_i32__void print_ast_token
+    define_function $t_i32_i32__void print_ast
     define_function $t_void__void compile
     define_function $t_void__void main
     define_function $t_i32__i32 strlen
@@ -246,6 +430,21 @@ SECTION SECTION_MEMORY
     define_memory 0 16 parser ; parser buffer
     define_memory 0 16 symbols ; to hold variables and symbols
     define_memory 0 16 output ; output of the program
+    define_memory 0 4 binding ; one 32-bit binding per AST node
+    define_memory 0 4 scope ; parent scope indices
+
+    ; One memory for each code generation buffer.
+    define_memory 0 16 codegen_type
+    define_memory 0 16 codegen_import
+    define_memory 0 16 codegen_function
+    define_memory 0 16 codegen_memory
+    define_memory 0 16 codegen_export
+    define_memory 0 16 codegen_code
+    define_memory 0 16 codegen_locals
+    define_memory 0 16 codegen_data
+    define_memory 0 16 codegen_custom
+    define_memory 0 16 codegen_global
+    define_memory 0 16 codegen_output
 SECTION_END
 
 SECTION SECTION_EXPORT
@@ -2890,22 +3089,6 @@ SECTION SECTION_CODE
     define_code i32 index i32 length ; isType
         define_locals none
 
-        ; if equals4(index, length, ord('c'), ord('h'), ord('a'), ord('r')):
-        local.get $index
-        local.get $length
-        i32.const ascii c
-        i32.const ascii h
-        i32.const ascii a
-        i32.const ascii r
-        call $f_equals4
-        if NO_RETURN
-
-            ; return other_builtin_type
-            i32.const $g_other_builtin_type
-            i32.load $l_global $m_data uleb 0
-            return
-        end
-
         ; if equals4(index, length, ord('v'), ord('o'), ord('i'), ord('d')):
         local.get $index
         local.get $length
@@ -5016,9 +5199,2933 @@ SECTION SECTION_CODE
         end
     code_end
 
-    define_code none ; parse
+    ; Token diagnostics
+
+    ; Prints the contents of an individual lexer token.
+    define_code i32 token ; print_token
+        define_locals
+            i32 type_id
+            i32 length
+            i32 start
+            i32 i
+
+        ; if token < 0 or token >= token_count:
+        local.get $token
+        i32.const sleb 0
+        i32.lt_s
+        local.get $token
+        i32.const $g_token_count
+        i32.load $l_global $m_data uleb 0
+        i32.ge_s
+        i32.or
+        if NO_RETURN
+            ; print_string('EOF')
+            i32.const $s_eof
+            call $f_print_string
+
+            ; return
+            return
+        end
+
+        ; type_id = get_token_type(token)
+        local.get $token
+        call $f_get_token_type
+        local.set $type_id
+
+        ; length = get_token_length(token)
+        local.get $token
+        call $f_get_token_length
+        local.set $length
+
+        ; start = get_token_start(token)
+        local.get $token
+        call $f_get_token_start
+        local.set $start
+
+        ; print_string(s_print_token_s1)
+        i32.const $s_print_token_s1
+        call $f_print_string
+
+        ; print_i32(token)
+        local.get $token
+        call $f_print_i32
+
+        ; print_string(s_print_token_s2)
+        i32.const $s_print_token_s2
+        call $f_print_string
+
+        ; print_i32(type_id)
+        local.get $type_id
+        call $f_print_i32
+
+        ; print_string(s_print_token_s3)
+        i32.const $s_print_token_s3
+        call $f_print_string
+
+        ; print_i32(length)
+        local.get $length
+        call $f_print_i32
+
+        ; print_string(s_print_token_s4)
+        i32.const $s_print_token_s4
+        call $f_print_string
+
+        ; print_i32(start)
+        local.get $start
+        call $f_print_i32
+
+        ; print_string(s_print_token_s5)
+        i32.const $s_print_token_s5
+        call $f_print_string
+        i32.const ascii "
+        call $f_print_char
+
+        ; for i in range(length):
+        i32.const sleb 0
+        local.set $i
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $i
+                local.get $length
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; print_char(get_token_character(token, i))
+                local.get $token
+                local.get $i
+                call $f_get_token_character
+                call $f_print_char
+
+                local.get $i
+                i32.const sleb 1
+                i32.add
+                local.set $i
+                br ^continue_loop
+            end
+        end
+
+        ; print_string(s_print_token_s6)
+        i32.const ascii "
+        call $f_print_char
+        i32.const $s_print_token_s6
+        call $f_print_string
+    code_end
+
+    define_code none ; print_lexer_buffer
+        define_locals
+            i32 i
+
+        ; i = 0
+        i32.const sleb 0
+        local.set $i
+
+        ; while i < token_count:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $i
+                i32.const $g_token_count
+                i32.load $l_global $m_data uleb 0
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; print_token(i)
+                local.get $i
+                call $f_print_token
+
+                ; print_char(ord('\n'))
+                i32.const sleb 10 ; '\n'
+                call $f_print_char
+
+                ; i += 1
+                local.get $i
+                i32.const sleb 1
+                i32.add
+                local.set $i
+
+                br ^continue_loop
+            end
+        end
+    code_end
+
+    ; Lexer buffer access
+
+    ; Returns the byte address of a token in lexer_buffer.
+    define_code i32 index ; get_token_address
+        define_locals
+            i64 address
+
+        ; address = TOKEN_LENGTH * index
+        i32.const $TOKEN_LENGTH
+        i64.extend_i32_s
+        local.get $index
+        i64.extend_i32_s
+        i64.mul
+        local.set $address
+
+        ; if index < 0 or address + TOKEN_LENGTH > lexer_stack_length:
+        local.get $index
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i32.const $TOKEN_LENGTH
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_lexer_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; return address
+        local.get $address
+        i32.wrap_i64
+        return
+    code_end
+
+    ; Returns the type ID of a token.
+    define_code i32 index ; get_token_type
+        define_locals
+            i32 address
+
+        ; address = get_token_address(index)
+        local.get $index
+        call $f_get_token_address
+        local.set $address
+
+        ; return lexer_buffer[address]
+        local.get $address
+        i32.load8_u $l_read $m_lexer uleb 0
+        return
+    code_end
+
+    ; Returns the length of a token in the source buffer.
+    define_code i32 index ; get_token_length
+        define_locals
+            i32 address
+
+        ; address = get_token_address(index)
+        local.get $index
+        call $f_get_token_address
+        local.set $address
+
+        ; return lexer_buffer[address + 1]
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_lexer uleb 0
+        return
+    code_end
+
+    ; Returns the starting address of a token in the source buffer.
+    define_code i32 index ; get_token_start
+        define_locals
+            i32 address
+
+        ; address = get_token_address(index) + 2
+        local.get $index
+        call $f_get_token_address
+        i32.const sleb 2
+        i32.add
+        local.set $address
+
+        ; return read_lexer_stack_i32(address)
+        local.get $address
+        call $f_read_lexer_stack_i32
+        return
+    code_end
+
+    ; Returns a source character at an offset within a token.
+    define_code i32 index i32 offset ; get_token_character
+        define_locals
+            i32 location
+
+        ; location = get_token_start(index) + offset
+        local.get $index
+        call $f_get_token_start
+        local.get $offset
+        i32.add
+        local.set $location
+
+        ; return source_buffer[location]
+        local.get $location
+        i32.load8_u $l_read $m_source uleb 0
+        return
+    code_end
+
+    ; Token navigation
+
+    ; Checks whether there are any remaining tokens.
+    define_code none ; has_token
         define_locals none
-        hex 00 ; TODO: not implemented
+
+        ; return token_index < token_count
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        i32.const $g_token_count
+        i32.load $l_global $m_data uleb 0
+        i32.lt_s
+        return
+    code_end
+
+    ; Returns the current token index without advancing.
+    define_code none ; peek_token
+        define_locals none
+
+        ; return token_index
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        return
+    code_end
+
+    ; Returns the current token's type without advancing.
+    define_code none ; peek_token_type
+        define_locals none
+
+        ; return get_token_type(token_index)
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        call $f_get_token_type
+        return
+    code_end
+
+    ; Returns the next token's type without advancing.
+    define_code none ; peek_next_token_type
+        define_locals none
+
+        ; if token_index + 1 >= token_count:
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i32.const sleb 1
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_token_count
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.ge_s
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; return get_token_type(token_index + 1)
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        i32.const sleb 1
+        i32.add
+        call $f_get_token_type
+        return
+    code_end
+
+    ; Returns the current token index and advances to the next token.
+    define_code none ; consume_token
+        define_locals
+            i32 index
+
+        ; if not has_token():
+        call $f_has_token
+        i32.eqz
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; index = token_index
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        local.set $index
+
+        ; token_index += 1
+        i32.const $g_token_index
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        i32.const sleb 1
+        i32.add
+        i32.store $l_global $m_data uleb 0
+
+        ; return index
+        local.get $index
+        return
+    code_end
+
+    ; Checks whether the current token matches the specified type.
+    define_code i32 type_id ; check_token
+        define_locals none
+
+        ; if not has_token():
+        call $f_has_token
+        i32.eqz
+        if NO_RETURN
+            ; return False
+            i32.const sleb 0
+            return
+        end
+
+        ; return peek_token_type() == type_id
+        call $f_peek_token_type
+        local.get $type_id
+        i32.eq
+        return
+    code_end
+
+    ; Consumes the current token if its type matches.
+    define_code i32 type_id ; match_token
+        define_locals none
+
+        ; if check_token(type_id):
+        local.get $type_id
+        call $f_check_token
+        if NO_RETURN
+            ; consume_token()
+            call $f_consume_token
+            drop
+
+            ; return True
+            i32.const sleb 1
+            return
+        end
+
+        ; return False
+        i32.const sleb 0
+        return
+    code_end
+
+    ; Consumes the expected token or produces a syntax error.
+    define_code i32 type_id ; expect_token
+        define_locals none
+
+        ; if peek_token_type() == type_id:
+        call $f_peek_token_type
+        local.get $type_id
+        i32.eq
+        if NO_RETURN
+            ; return consume_token()
+            call $f_consume_token
+            return
+        end
+
+        ; parser_error(token_index, UNEXPECTED_TOKEN)
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        i32.const $UNEXPECTED_TOKEN
+        call $f_parser_error
+
+        ; return INVALID_TOKEN
+        i32.const $INVALID_TOKEN
+        return
+    code_end
+
+    ; Parser buffer access
+
+    ; Reads an unsigned 32-bit integer from parser_buffer.
+    define_code i32 address ; parser_read_u32
+        define_locals none
+
+        ; if address < 0 or address + 4 > len(parser_buffer):
+        local.get $address
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i64.extend_i32_s
+        i32.const sleb 4
+        i64.extend_i32_s
+        i64.add
+        i32.const $PARSER_CAPACITY
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; return parser_buffer[address] | parser_buffer[address + 1] << 8 | parser_buffer[address + 2] << 16 |
+        ; parser_buffer[address + 3] << 24
+        local.get $address
+        i32.load8_u $l_read $m_parser uleb 0
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_parser uleb 0
+        i32.const sleb 8
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.load8_u $l_read $m_parser uleb 0
+        i32.const sleb 16
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.load8_u $l_read $m_parser uleb 0
+        i32.const sleb 24
+        i32.shl
+        i32.or
+        return
+    code_end
+
+    ; Writes an unsigned 32-bit integer into parser_buffer.
+    define_code i32 address i32 value ; parser_write_u32
+        define_locals none
+
+        ; if address < 0 or address + 4 > len(parser_buffer):
+        local.get $address
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i64.extend_i32_s
+        i32.const sleb 4
+        i64.extend_i32_s
+        i64.add
+        i32.const $PARSER_CAPACITY
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; parser_buffer[address] = value & 255
+        local.get $address
+        local.get $value
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_buffer[address + 1] = value >> 8 & 255
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        local.get $value
+        i32.const sleb 8
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_buffer[address + 2] = value >> 16 & 255
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        local.get $value
+        i32.const sleb 16
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_buffer[address + 3] = value >> 24 & 255
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        local.get $value
+        i32.const sleb 24
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_parser uleb 0
+    code_end
+
+    ; Converts a node index into a byte address.
+    define_code i32 node ; get_node_address
+        define_locals
+            i64 address
+
+        ; address = NODE_LENGTH * node
+        i32.const $NODE_LENGTH
+        i64.extend_i32_s
+        local.get $node
+        i64.extend_i32_s
+        i64.mul
+        local.set $address
+
+        ; if node < 0 or address + NODE_LENGTH > parser_stack_length:
+        local.get $node
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i32.const $NODE_LENGTH
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_parser_stack_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; return address
+        local.get $address
+        i32.wrap_i64
+        return
+    code_end
+
+    ; Allocates and initializes a node, returning its index.
+    define_code i32 type_id i32 a i32 b i32 c i32 flags ; create_node
+        define_locals
+            i32 address
+
+        ; address = parser_pointer
+        i32.const $g_parser_pointer
+        i32.load $l_global $m_data uleb 0
+        local.set $address
+
+        ; if address + NODE_LENGTH > len(parser_buffer):
+        local.get $address
+        i64.extend_i32_s
+        i32.const $NODE_LENGTH
+        i64.extend_i32_s
+        i64.add
+        i32.const $PARSER_CAPACITY
+        i64.extend_i32_s
+        i64.gt_s
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; parser_buffer[address + NODE_TYPE_OFFSET] = type_id
+        local.get $address
+        i32.const $NODE_TYPE_OFFSET
+        i32.add
+        local.get $type_id
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_buffer[address + NODE_FLAGS_OFFSET] = flags
+        local.get $address
+        i32.const $NODE_FLAGS_OFFSET
+        i32.add
+        local.get $flags
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_buffer[address + 2] = 0
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.const sleb 0
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_buffer[address + 3] = 0
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.const sleb 0
+        i32.store8 $l_read $m_parser uleb 0
+
+        ; parser_write_u32(address + NODE_A_OFFSET, a)
+        local.get $address
+        i32.const $NODE_A_OFFSET
+        i32.add
+        local.get $a
+        call $f_parser_write_u32
+
+        ; parser_write_u32(address + NODE_B_OFFSET, b)
+        local.get $address
+        i32.const $NODE_B_OFFSET
+        i32.add
+        local.get $b
+        call $f_parser_write_u32
+
+        ; parser_write_u32(address + NODE_C_OFFSET, c)
+        local.get $address
+        i32.const $NODE_C_OFFSET
+        i32.add
+        local.get $c
+        call $f_parser_write_u32
+
+        ; parser_pointer += NODE_LENGTH
+        i32.const $g_parser_pointer
+        i32.const $g_parser_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $NODE_LENGTH
+        i32.add
+        i32.store $l_global $m_data uleb 0
+
+        ; return address // NODE_LENGTH
+        local.get $address
+        i32.const $NODE_LENGTH
+        i32.div_u
+        return
+    code_end
+
+    ; Returns the type ID of a node.
+    define_code i32 node ; get_node_type
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; return parser_buffer[address + NODE_TYPE_OFFSET]
+        local.get $address
+        i32.const $NODE_TYPE_OFFSET
+        i32.add
+        i32.load8_u $l_read $m_parser uleb 0
+        return
+    code_end
+
+    ; Returns the flags of a node.
+    define_code i32 node ; get_node_flags
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; return parser_buffer[address + NODE_FLAGS_OFFSET]
+        local.get $address
+        i32.const $NODE_FLAGS_OFFSET
+        i32.add
+        i32.load8_u $l_read $m_parser uleb 0
+        return
+    code_end
+
+    ; Returns the value stored in a node's A field.
+    define_code i32 node ; get_node_a
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; return parser_read_u32(address + NODE_A_OFFSET)
+        local.get $address
+        i32.const $NODE_A_OFFSET
+        i32.add
+        call $f_parser_read_u32
+        return
+    code_end
+
+    ; Returns the value stored in a node's B field.
+    define_code i32 node ; get_node_b
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; return parser_read_u32(address + NODE_B_OFFSET)
+        local.get $address
+        i32.const $NODE_B_OFFSET
+        i32.add
+        call $f_parser_read_u32
+        return
+    code_end
+
+    ; Returns the value stored in a node's C field.
+    define_code i32 node ; get_node_c
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; return parser_read_u32(address + NODE_C_OFFSET)
+        local.get $address
+        i32.const $NODE_C_OFFSET
+        i32.add
+        call $f_parser_read_u32
+        return
+    code_end
+
+    ; Updates the flags of a node.
+    define_code i32 node i32 value ; set_node_flags
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; parser_buffer[address + NODE_FLAGS_OFFSET] = value
+        local.get $address
+        i32.const $NODE_FLAGS_OFFSET
+        i32.add
+        local.get $value
+        i32.store8 $l_read $m_parser uleb 0
+    code_end
+
+    ; Updates the value stored in a node's A field.
+    define_code i32 node i32 value ; set_node_a
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; parser_write_u32(address + NODE_A_OFFSET, value)
+        local.get $address
+        i32.const $NODE_A_OFFSET
+        i32.add
+        local.get $value
+        call $f_parser_write_u32
+    code_end
+
+    ; Updates the value stored in a node's B field.
+    define_code i32 node i32 value ; set_node_b
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; parser_write_u32(address + NODE_B_OFFSET, value)
+        local.get $address
+        i32.const $NODE_B_OFFSET
+        i32.add
+        local.get $value
+        call $f_parser_write_u32
+    code_end
+
+    ; Updates the value stored in a node's C field.
+    define_code i32 node i32 value ; set_node_c
+        define_locals
+            i32 address
+
+        ; address = get_node_address(node)
+        local.get $node
+        call $f_get_node_address
+        local.set $address
+
+        ; parser_write_u32(address + NODE_C_OFFSET, value)
+        local.get $address
+        i32.const $NODE_C_OFFSET
+        i32.add
+        local.get $value
+        call $f_parser_write_u32
+    code_end
+
+    ; Node list management
+
+    ; Creates a list node containing the specified item node.
+    define_code i32 item ; create_list
+        define_locals none
+
+        ; return create_node(NODE_LIST, item, NULL_NODE)
+        i32.const $NODE_LIST
+        local.get $item
+        i32.const $NULL_NODE
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Appends an item to a node list and returns its head.
+    define_code i32 head i32 item ; append_list
+        define_locals
+            i32 new_node
+            i32 current
+
+        ; new_node = create_list(item)
+        local.get $item
+        call $f_create_list
+        local.set $new_node
+
+        ; if head == NULL_NODE:
+        local.get $head
+        i32.const $NULL_NODE
+        i32.eq
+        if NO_RETURN
+            ; return new_node
+            local.get $new_node
+            return
+        end
+
+        ; current = head
+        local.get $head
+        local.set $current
+
+        ; while get_node_b(current) != NULL_NODE:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $current
+                call $f_get_node_b
+                i32.const $NULL_NODE
+                i32.ne
+                i32.eqz
+                br_if ^break_loop
+
+                ; current = get_node_b(current)
+                local.get $current
+                call $f_get_node_b
+                local.set $current
+
+                br ^continue_loop
+            end
+        end
+
+        ; set_node_b(current, new_node)
+        local.get $current
+        local.get $new_node
+        call $f_set_node_b
+
+        ; return head
+        local.get $head
+        return
+    code_end
+
+    ; Parser entry point and statements
+
+    ; Parses the entire token stream and returns the program node.
+    define_code none ; parse
+        define_locals
+            i32 declarations
+            i32 declaration
+
+        ; token_index = 0
+        i32.const $g_token_index
+        i32.const sleb 0
+        i32.store $l_global $m_data uleb 0
+
+        ; parser_pointer = NODE_LENGTH
+        i32.const $g_parser_pointer
+        i32.const $NODE_LENGTH
+        i32.store $l_global $m_data uleb 0
+
+        ; declarations = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $declarations
+
+        ; while has_token():
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; declaration = parse_declaration()
+                call $f_parse_declaration
+                local.set $declaration
+
+                ; declarations = append_list(declarations, declaration)
+                local.get $declarations
+                local.get $declaration
+                call $f_append_list
+                local.set $declarations
+
+                br ^continue_loop
+            end
+        end
+
+        ; root_node = create_node(NODE_PROGRAM, declarations)
+        i32.const $g_root_node
+        i32.const $NODE_PROGRAM
+        local.get $declarations
+        i32.const sleb 0 ; b
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Parses a top-level declaration such as a function or variable.
+    define_code none ; parse_declaration
+        define_locals
+            i32 flags
+            i32 type_node
+            i32 name_token
+
+        ; flags = parse_modifiers()
+        call $f_parse_modifiers
+        local.set $flags
+
+        ; type_node = parse_type()
+        call $f_parse_type
+        local.set $type_node
+
+        ; name_token = expect_token(other_identifier)
+        i32.const $g_other_identifier
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        local.set $name_token
+
+        ; if check_token(op_left_parenthesis):
+        i32.const $g_op_left_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; return parse_function(flags, type_node, name_token)
+            local.get $flags
+            local.get $type_node
+            local.get $name_token
+            call $f_parse_function
+            return
+        end
+
+        ; return parse_variable(flags, type_node, name_token)
+        local.get $flags
+        local.get $type_node
+        local.get $name_token
+        call $f_parse_variable
+        return
+    code_end
+
+    ; Parses declaration modifiers such as export, import and const.
+    define_code none ; parse_modifiers
+        define_locals
+            i32 flags
+
+        ; flags = 0
+        i32.const sleb 0
+        local.set $flags
+
+        ; while has_token():
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; if match_token(res_import):
+                i32.const $g_res_import
+                i32.load $l_global $m_data uleb 0
+                call $f_match_token
+                if NO_RETURN
+                    ; flags |= FLAG_IMPORT
+                    local.get $flags
+                    i32.const $FLAG_IMPORT
+                    i32.or
+                    local.set $flags
+                else
+                    ; if match_token(res_export):
+                    i32.const $g_res_export
+                    i32.load $l_global $m_data uleb 0
+                    call $f_match_token
+                    if NO_RETURN
+                        ; flags |= FLAG_EXPORT
+                        local.get $flags
+                        i32.const $FLAG_EXPORT
+                        i32.or
+                        local.set $flags
+                    else
+                        ; if match_token(res_const):
+                        i32.const $g_res_const
+                        i32.load $l_global $m_data uleb 0
+                        call $f_match_token
+                        if NO_RETURN
+                            ; flags |= FLAG_CONST
+                            local.get $flags
+                            i32.const $FLAG_CONST
+                            i32.or
+                            local.set $flags
+                        else
+                            ; break
+                            br ^break_loop
+                        end
+                    end
+                end
+
+                br ^continue_loop
+            end
+        end
+
+        ; return flags
+        local.get $flags
+        return
+    code_end
+
+    ; Parses a type and returns its corresponding type node.
+    define_code none ; parse_type
+        define_locals
+            i32 token
+
+        ; if check_token(other_builtin_type):
+        i32.const $g_other_builtin_type
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; token = consume_token()
+            call $f_consume_token
+            local.set $token
+
+            ; return create_node(NODE_TYPE, token)
+            i32.const $NODE_TYPE
+            local.get $token
+            i32.const sleb 0 ; b
+            i32.const sleb 0 ; c
+            i32.const sleb 0 ; flags
+            call $f_create_node
+            return
+        end
+
+        ; parser_error(token_index, INVALID_TYPE)
+        i32.const $g_token_index
+        i32.load $l_global $m_data uleb 0
+        i32.const $INVALID_TYPE
+        call $f_parser_error
+        hex 00 ; parser_error and runtime_error exit the program
+    code_end
+
+    ; Parses a sequence of statements enclosed in braces.
+    define_code none ; parse_block
+        define_locals
+            i32 statements
+            i32 statement
+
+        ; expect_token(op_left_brace)
+        i32.const $g_op_left_brace
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; statements = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $statements
+
+        ; while has_token() and (not check_token(op_right_brace)):
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                if i32
+                    i32.const $g_op_right_brace
+                    i32.load $l_global $m_data uleb 0
+                    call $f_check_token
+                    i32.eqz
+                else
+                    i32.const sleb 0
+                end
+                i32.eqz
+                br_if ^break_loop
+
+                ; statement = parse_statement()
+                call $f_parse_statement
+                local.set $statement
+
+                ; statements = append_list(statements, statement)
+                local.get $statements
+                local.get $statement
+                call $f_append_list
+                local.set $statements
+
+                br ^continue_loop
+            end
+        end
+
+        ; expect_token(op_right_brace)
+        i32.const $g_op_right_brace
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return create_node(NODE_BLOCK, statements)
+        i32.const $NODE_BLOCK
+        local.get $statements
+        i32.const sleb 0 ; b
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Determines and parses the current statement.
+    define_code none ; parse_statement
+        define_locals
+            i32 flags
+            i32 type_node
+            i32 name_token
+
+        ; if check_token(res_return):
+        i32.const $g_res_return
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; return parse_return()
+            call $f_parse_return
+            return
+        end
+
+        ; if check_token(op_left_brace):
+        i32.const $g_op_left_brace
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; return parse_block()
+            call $f_parse_block
+            return
+        end
+
+        ; if check_token(res_if):
+        i32.const $g_res_if
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; return parse_if()
+            call $f_parse_if
+            return
+        end
+
+        ; if check_token(res_while):
+        i32.const $g_res_while
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; return parse_while()
+            call $f_parse_while
+            return
+        end
+
+        ; if check_token(other_builtin_type) or check_token(res_const):
+        i32.const $g_other_builtin_type
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if i32
+            i32.const sleb 1
+        else
+            i32.const $g_res_const
+            i32.load $l_global $m_data uleb 0
+            call $f_check_token
+        end
+        if NO_RETURN
+            ; flags = parse_modifiers()
+            call $f_parse_modifiers
+            local.set $flags
+
+            ; type_node = parse_type()
+            call $f_parse_type
+            local.set $type_node
+
+            ; name_token = expect_token(other_identifier)
+            i32.const $g_other_identifier
+            i32.load $l_global $m_data uleb 0
+            call $f_expect_token
+            local.set $name_token
+
+            ; return parse_variable(flags, type_node, name_token)
+            local.get $flags
+            local.get $type_node
+            local.get $name_token
+            call $f_parse_variable
+            return
+        end
+
+        ; return parse_expression_statement()
+        call $f_parse_expression_statement
+        return
+    code_end
+
+    ; Declarations
+
+    ; Parses a function declaration, signature and body if present.
+    define_code i32 flags i32 type_node i32 name_token ; parse_function
+        define_locals
+            i32 signature
+            i32 body
+
+        ; expect_token(op_left_parenthesis)
+        i32.const $g_op_left_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; signature = parse_signature(type_node)
+        local.get $type_node
+        call $f_parse_signature
+        local.set $signature
+
+        ; expect_token(op_right_parenthesis)
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; body = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $body
+
+        ; if flags & FLAG_IMPORT:
+        local.get $flags
+        i32.const $FLAG_IMPORT
+        i32.and
+        if NO_RETURN
+            ; expect_token(op_semicolon)
+            i32.const $g_op_semicolon
+            i32.load $l_global $m_data uleb 0
+            call $f_expect_token
+            drop
+        else
+            ; if check_token(op_left_brace):
+            i32.const $g_op_left_brace
+            i32.load $l_global $m_data uleb 0
+            call $f_check_token
+            if NO_RETURN
+                ; body = parse_block()
+                call $f_parse_block
+                local.set $body
+            else
+                ; expect_token(op_semicolon)
+                i32.const $g_op_semicolon
+                i32.load $l_global $m_data uleb 0
+                call $f_expect_token
+                drop
+            end
+        end
+
+        ; return create_node(NODE_FUNCTION, name_token, signature, body, flags)
+        i32.const $NODE_FUNCTION
+        local.get $name_token
+        local.get $signature
+        local.get $body
+        local.get $flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses a function's parameter list and return type.
+    define_code i32 type_node ; parse_signature
+        define_locals
+            i32 parameter_list
+
+        ; parameter_list = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $parameter_list
+
+        ; if not check_token(op_right_parenthesis):
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        i32.eqz
+        if NO_RETURN
+            ; parameter_list = parse_parameters()
+            call $f_parse_parameters
+            local.set $parameter_list
+        end
+
+        ; return create_node(NODE_SIGNATURE, type_node, parameter_list)
+        i32.const $NODE_SIGNATURE
+        local.get $type_node
+        local.get $parameter_list
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses a list of function parameters.
+    define_code none ; parse_parameters
+        define_locals
+            i32 parameters
+            i32 parameter
+
+        ; parameters = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $parameters
+
+        ; if check_token(op_right_parenthesis):
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        if NO_RETURN
+            ; return parameters
+            local.get $parameters
+            return
+        end
+
+        ; while has_token():
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; parameter = parse_parameter()
+                call $f_parse_parameter
+                local.set $parameter
+
+                ; parameters = append_list(parameters, parameter)
+                local.get $parameters
+                local.get $parameter
+                call $f_append_list
+                local.set $parameters
+
+                ; if not match_token(op_comma):
+                i32.const $g_op_comma
+                i32.load $l_global $m_data uleb 0
+                call $f_match_token
+                i32.eqz
+                if NO_RETURN
+                    ; break
+                    br ^break_loop
+                end
+
+                br ^continue_loop
+            end
+        end
+
+        ; return parameters
+        local.get $parameters
+        return
+    code_end
+
+    ; Parses an individual function parameter.
+    define_code none ; parse_parameter
+        define_locals
+            i32 type_node
+            i32 name_token
+
+        ; type_node = parse_type()
+        call $f_parse_type
+        local.set $type_node
+
+        ; name_token = expect_token(other_identifier)
+        i32.const $g_other_identifier
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        local.set $name_token
+
+        ; return create_node(NODE_PARAMETER, type_node, name_token)
+        i32.const $NODE_PARAMETER
+        local.get $type_node
+        local.get $name_token
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses a variable declaration and its optional initializer.
+    define_code i32 flags i32 type_node i32 name_token ; parse_variable
+        define_locals
+            i32 initialiazer
+
+        ; while check_token(op_left_bracket):
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                i32.const $g_op_left_bracket
+                i32.load $l_global $m_data uleb 0
+                call $f_check_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; type_node = parse_array(type_node)
+                local.get $type_node
+                call $f_parse_array
+                local.set $type_node
+
+                br ^continue_loop
+            end
+        end
+
+        ; initialiazer = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $initialiazer
+
+        ; if match_token(op_assign):
+        i32.const $g_op_assign
+        i32.load $l_global $m_data uleb 0
+        call $f_match_token
+        if NO_RETURN
+            ; initialiazer = parse_expression()
+            i32.const sleb 0 ; min_precedence
+            call $f_parse_expression
+            local.set $initialiazer
+        end
+
+        ; expect_token(op_semicolon)
+        i32.const $g_op_semicolon
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return create_node(NODE_VARIABLE, type_node, name_token, initialiazer, flags)
+        i32.const $NODE_VARIABLE
+        local.get $type_node
+        local.get $name_token
+        local.get $initialiazer
+        local.get $flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses an array declaration using an existing element type.
+    define_code i32 type_node ; parse_array
+        define_locals
+            i32 size_node
+
+        ; expect_token(op_left_bracket)
+        i32.const $g_op_left_bracket
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; size_node = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $size_node
+
+        ; if not check_token(op_right_bracket):
+        i32.const $g_op_right_bracket
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        i32.eqz
+        if NO_RETURN
+            ; size_node = parse_expression()
+            i32.const sleb 0 ; min_precedence
+            call $f_parse_expression
+            local.set $size_node
+        end
+
+        ; expect_token(op_right_bracket)
+        i32.const $g_op_right_bracket
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return create_node(NODE_ARRAY, type_node, size_node)
+        i32.const $NODE_ARRAY
+        local.get $type_node
+        local.get $size_node
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Control flow and expression statements
+
+    ; Parses a return statement and its optional expression.
+    define_code none ; parse_return
+        define_locals
+            i32 expression
+
+        ; expect_token(res_return)
+        i32.const $g_res_return
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; expression = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $expression
+
+        ; if not check_token(op_semicolon):
+        i32.const $g_op_semicolon
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        i32.eqz
+        if NO_RETURN
+            ; expression = parse_expression()
+            i32.const sleb 0 ; min_precedence
+            call $f_parse_expression
+            local.set $expression
+        end
+
+        ; expect_token(op_semicolon)
+        i32.const $g_op_semicolon
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return create_node(NODE_RETURN, expression)
+        i32.const $NODE_RETURN
+        local.get $expression
+        i32.const sleb 0 ; b
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses an if statement and its optional else branch.
+    define_code none ; parse_if
+        define_locals
+            i32 condition_node
+            i32 then_node
+            i32 else_node
+
+        ; expect_token(res_if)
+        i32.const $g_res_if
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; expect_token(op_left_parenthesis)
+        i32.const $g_op_left_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; condition_node = parse_expression()
+        i32.const sleb 0 ; min_precedence
+        call $f_parse_expression
+        local.set $condition_node
+
+        ; expect_token(op_right_parenthesis)
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; then_node = parse_statement()
+        call $f_parse_statement
+        local.set $then_node
+
+        ; else_node = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $else_node
+
+        ; if match_token(res_else):
+        i32.const $g_res_else
+        i32.load $l_global $m_data uleb 0
+        call $f_match_token
+        if NO_RETURN
+            ; else_node = parse_statement()
+            call $f_parse_statement
+            local.set $else_node
+        end
+
+        ; return create_node(NODE_IF, condition_node, then_node, else_node)
+        i32.const $NODE_IF
+        local.get $condition_node
+        local.get $then_node
+        local.get $else_node
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses a while loop's condition and body.
+    define_code none ; parse_while
+        define_locals
+            i32 condition_node
+            i32 body_node
+
+        ; expect_token(res_while)
+        i32.const $g_res_while
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; expect_token(op_left_parenthesis)
+        i32.const $g_op_left_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; condition_node = parse_expression()
+        i32.const sleb 0 ; min_precedence
+        call $f_parse_expression
+        local.set $condition_node
+
+        ; expect_token(op_right_parenthesis)
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; body_node = parse_statement()
+        call $f_parse_statement
+        local.set $body_node
+
+        ; return create_node(NODE_WHILE, condition_node, body_node)
+        i32.const $NODE_WHILE
+        local.get $condition_node
+        local.get $body_node
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses an expression statement and consume semicolon.
+    define_code none ; parse_expression_statement
+        define_locals
+            i32 expression
+
+        ; expression = parse_expression()
+        i32.const sleb 0 ; min_precedence
+        call $f_parse_expression
+        local.set $expression
+
+        ; expect_token(op_semicolon)
+        i32.const $g_op_semicolon
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return expression
+        local.get $expression
+        return
+    code_end
+
+    ; Expressions
+
+    ; Returns the precedence of a binary or assignment operator.
+    define_code i32 type_id ; get_operator_precedence
+        define_locals none
+
+        ; if type_id == op_assign:
+        local.get $type_id
+        i32.const $g_op_assign
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        if NO_RETURN
+            ; return PRECEDENCE_ASSIGNMENT
+            i32.const $PRECEDENCE_ASSIGNMENT
+            return
+        end
+
+        ; if type_id == op_logical_or:
+        local.get $type_id
+        i32.const $g_op_logical_or
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        if NO_RETURN
+            ; return PRECEDENCE_LOGICAL_OR
+            i32.const $PRECEDENCE_LOGICAL_OR
+            return
+        end
+
+        ; if type_id == op_logical_and:
+        local.get $type_id
+        i32.const $g_op_logical_and
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        if NO_RETURN
+            ; return PRECEDENCE_LOGICAL_AND
+            i32.const $PRECEDENCE_LOGICAL_AND
+            return
+        end
+
+        ; if type_id == op_bitwise_or:
+        local.get $type_id
+        i32.const $g_op_bitwise_or
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        if NO_RETURN
+            ; return PRECEDENCE_BITWISE_OR
+            i32.const $PRECEDENCE_BITWISE_OR
+            return
+        end
+
+        ; if type_id == op_bitwise_xor:
+        local.get $type_id
+        i32.const $g_op_bitwise_xor
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        if NO_RETURN
+            ; return PRECEDENCE_BITWISE_XOR
+            i32.const $PRECEDENCE_BITWISE_XOR
+            return
+        end
+
+        ; if type_id == op_bitwise_and:
+        local.get $type_id
+        i32.const $g_op_bitwise_and
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        if NO_RETURN
+            ; return PRECEDENCE_BITWISE_AND
+            i32.const $PRECEDENCE_BITWISE_AND
+            return
+        end
+
+        ; if type_id == op_eq or type_id == op_neq:
+        local.get $type_id
+        i32.const $g_op_eq
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_op_neq
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        if NO_RETURN
+            ; return PRECEDENCE_EQUALITY
+            i32.const $PRECEDENCE_EQUALITY
+            return
+        end
+
+        ; if type_id == op_lt or type_id == op_gt or type_id == op_lte or (type_id == op_gte):
+        local.get $type_id
+        i32.const $g_op_lt
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_op_gt
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_lte
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_gte
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        if NO_RETURN
+            ; return PRECEDENCE_COMPARISON
+            i32.const $PRECEDENCE_COMPARISON
+            return
+        end
+
+        ; if type_id == op_shl or type_id == op_shr:
+        local.get $type_id
+        i32.const $g_op_shl
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_op_shr
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        if NO_RETURN
+            ; return PRECEDENCE_SHIFT
+            i32.const $PRECEDENCE_SHIFT
+            return
+        end
+
+        ; if type_id == op_add or type_id == op_sub:
+        local.get $type_id
+        i32.const $g_op_add
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_op_sub
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        if NO_RETURN
+            ; return PRECEDENCE_ADDITIVE
+            i32.const $PRECEDENCE_ADDITIVE
+            return
+        end
+
+        ; if type_id == op_mul or type_id == op_div or type_id == op_mod:
+        local.get $type_id
+        i32.const $g_op_mul
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_op_div
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_mod
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        if NO_RETURN
+            ; return PRECEDENCE_MULTIPLICATIVE
+            i32.const $PRECEDENCE_MULTIPLICATIVE
+            return
+        end
+
+        ; return PRECEDENCE_NONE
+        i32.const $PRECEDENCE_NONE
+        return
+    code_end
+
+    ; Checks whether an operator associates from right to left.
+    define_code i32 type_id ; is_right_associative
+        define_locals none
+
+        ; return type_id == op_assign
+        local.get $type_id
+        i32.const $g_op_assign
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        return
+    code_end
+
+    ; Checks whether a token represents a unary operator.
+    define_code i32 type_id ; is_unary_operator
+        define_locals none
+
+        ; return type_id == op_add or type_id == op_sub or type_id == op_logical_not or (type_id ==
+        ; op_bitwise_not) or (type_id == op_increment) or (type_id == op_decrement) or (type_id == op_mul) or
+        ; (type_id == op_bitwise_and)
+        local.get $type_id
+        i32.const $g_op_add
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_op_sub
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_logical_not
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_bitwise_not
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_increment
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_decrement
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_mul
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_op_bitwise_and
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        return
+    code_end
+
+    ; Checks whether a token represents a literal value.
+    define_code i32 type_id ; is_literal
+        define_locals none
+
+        ; return type_id == other_character_literal or type_id == other_string_literal or type_id ==
+        ; other_decimal or (type_id == other_signed_integer) or (type_id == other_unsigned_integer)
+        local.get $type_id
+        i32.const $g_other_character_literal
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        local.get $type_id
+        i32.const $g_other_string_literal
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_other_decimal
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_other_signed_integer
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        local.get $type_id
+        i32.const $g_other_unsigned_integer
+        i32.load $l_global $m_data uleb 0
+        i32.eq
+        i32.or
+        return
+    code_end
+
+    ; Parses an expression while respecting operator precedence.
+    define_code i32 min_precedence ; parse_expression
+        define_locals
+            i32 left
+            i32 type_id
+            i32 precedence
+            i32 operator_token
+            i32 next_precedence
+            i32 right
+
+        ; left = parse_unary()
+        call $f_parse_unary
+        local.set $left
+
+        ; while has_token():
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; type_id = peek_token_type()
+                call $f_peek_token_type
+                local.set $type_id
+
+                ; precedence = get_operator_precedence(type_id)
+                local.get $type_id
+                call $f_get_operator_precedence
+                local.set $precedence
+
+                ; if precedence < min_precedence:
+                local.get $precedence
+                local.get $min_precedence
+                i32.lt_s
+                if NO_RETURN
+                    ; break
+                    br ^break_loop
+                end
+
+                ; operator_token = consume_token()
+                call $f_consume_token
+                local.set $operator_token
+
+                ; if is_right_associative(type_id):
+                local.get $type_id
+                call $f_is_right_associative
+                if NO_RETURN
+                    ; next_precedence = precedence
+                    local.get $precedence
+                    local.set $next_precedence
+                else
+                    ; next_precedence = precedence + 1
+                    local.get $precedence
+                    i32.const sleb 1
+                    i32.add
+                    local.set $next_precedence
+                end
+
+                ; right = parse_expression(next_precedence)
+                local.get $next_precedence
+                call $f_parse_expression
+                local.set $right
+
+                ; if precedence == PRECEDENCE_ASSIGNMENT:
+                local.get $precedence
+                i32.const $PRECEDENCE_ASSIGNMENT
+                i32.eq
+                if NO_RETURN
+                    ; left = create_node(NODE_ASSIGNMENT, left, right, operator_token)
+                    i32.const $NODE_ASSIGNMENT
+                    local.get $left
+                    local.get $right
+                    local.get $operator_token
+                    i32.const sleb 0 ; flags
+                    call $f_create_node
+                    local.set $left
+                else
+                    ; left = create_node(NODE_BINARY, operator_token, left, right)
+                    i32.const $NODE_BINARY
+                    local.get $operator_token
+                    local.get $left
+                    local.get $right
+                    i32.const sleb 0 ; flags
+                    call $f_create_node
+                    local.set $left
+                end
+
+                br ^continue_loop
+            end
+        end
+
+        ; return left
+        local.get $left
+        return
+    code_end
+
+    ; Parses prefix unary operations or delegates to postfix parsing.
+    define_code none ; parse_unary
+        define_locals
+            i32 operator_token
+            i32 operand_node
+
+        ; if has_token() and is_unary_operator(peek_token_type()):
+        call $f_has_token
+        if i32
+            call $f_peek_token_type
+            call $f_is_unary_operator
+        else
+            i32.const sleb 0
+        end
+        if NO_RETURN
+            ; operator_token = consume_token()
+            call $f_consume_token
+            local.set $operator_token
+
+            ; operand_node = parse_unary()
+            call $f_parse_unary
+            local.set $operand_node
+
+            ; return create_node(NODE_UNARY, operator_token, operand_node)
+            i32.const $NODE_UNARY
+            local.get $operator_token
+            local.get $operand_node
+            i32.const sleb 0 ; c
+            i32.const sleb 0 ; flags
+            call $f_create_node
+            return
+        end
+
+        ; return parse_postfix()
+        call $f_parse_postfix
+        return
+    code_end
+
+    ; Parses postfix operations such as function calls.
+    define_code none ; parse_postfix
+        define_locals
+            i32 node
+            i32 type_id
+            i32 operator_token
+
+        ; node = parse_primary()
+        call $f_parse_primary
+        local.set $node
+
+        ; while has_token():
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; type_id = peek_token_type()
+                call $f_peek_token_type
+                local.set $type_id
+
+                ; if type_id == op_left_parenthesis:
+                local.get $type_id
+                i32.const $g_op_left_parenthesis
+                i32.load $l_global $m_data uleb 0
+                i32.eq
+                if NO_RETURN
+                    ; node = parse_call(node)
+                    local.get $node
+                    call $f_parse_call
+                    local.set $node
+                else
+                    ; if type_id == op_left_bracket:
+                    local.get $type_id
+                    i32.const $g_op_left_bracket
+                    i32.load $l_global $m_data uleb 0
+                    i32.eq
+                    if NO_RETURN
+                        ; node = parse_index(node)
+                        local.get $node
+                        call $f_parse_index
+                        local.set $node
+                    else
+                        ; if type_id == op_increment or type_id == op_decrement:
+                        local.get $type_id
+                        i32.const $g_op_increment
+                        i32.load $l_global $m_data uleb 0
+                        i32.eq
+                        local.get $type_id
+                        i32.const $g_op_decrement
+                        i32.load $l_global $m_data uleb 0
+                        i32.eq
+                        i32.or
+                        if NO_RETURN
+                            ; operator_token = consume_token()
+                            call $f_consume_token
+                            local.set $operator_token
+
+                            ; return create_node(NODE_UNARY, operator_token, node, FLAG_POSTFIX)
+                            i32.const $NODE_UNARY
+                            local.get $operator_token
+                            local.get $node
+                            i32.const $FLAG_POSTFIX ; field C, matching Python's fourth argument
+                            i32.const sleb 0 ; flags
+                            call $f_create_node
+                            return
+                        end
+
+                        ; break
+                        br ^break_loop
+                    end
+                end
+
+                br ^continue_loop
+            end
+        end
+
+        ; return node
+        local.get $node
+        return
+    code_end
+
+    ; Parses literals, identifiers and parenthesized expressions.
+    define_code none ; parse_primary
+        define_locals
+            i32 expression
+
+        ; if not has_token():
+        call $f_has_token
+        i32.eqz
+        if NO_RETURN
+            ; runtime_error(s_expected_token_found_end_of_file)
+            i32.const $s_expected_token_found_end_of_file
+            call $f_runtime_error
+        else
+            ; if is_literal(peek_token_type()):
+            call $f_peek_token_type
+            call $f_is_literal
+            if NO_RETURN
+                ; return parse_literal()
+                call $f_parse_literal
+                return
+            end
+
+            ; if check_token(other_identifier):
+            i32.const $g_other_identifier
+            i32.load $l_global $m_data uleb 0
+            call $f_check_token
+            if NO_RETURN
+                ; return parse_identifier()
+                call $f_parse_identifier
+                return
+            end
+
+            ; if match_token(op_left_parenthesis):
+            i32.const $g_op_left_parenthesis
+            i32.load $l_global $m_data uleb 0
+            call $f_match_token
+            if NO_RETURN
+                ; expression = parse_expression()
+                i32.const sleb 0 ; min_precedence
+                call $f_parse_expression
+                local.set $expression
+
+                ; expect_token(op_right_parenthesis)
+                i32.const $g_op_right_parenthesis
+                i32.load $l_global $m_data uleb 0
+                call $f_expect_token
+                drop
+
+                ; return expression
+                local.get $expression
+                return
+            end
+
+            ; parser_error(token_index, 1)
+            i32.const $g_token_index
+            i32.load $l_global $m_data uleb 0
+            i32.const sleb 1
+            call $f_parser_error
+        end
+        hex 00 ; parser_error and runtime_error exit the program
+    code_end
+
+    ; Parses a literal and creates its corresponding node.
+    define_code none ; parse_literal
+        define_locals
+            i32 literal_node
+
+        ; literal_node = consume_token()
+        call $f_consume_token
+        local.set $literal_node
+
+        ; return create_node(NODE_LITERAL, literal_node)
+        i32.const $NODE_LITERAL
+        local.get $literal_node
+        i32.const sleb 0 ; b
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses an array indexing expression using an existing array node.
+    define_code i32 array_node ; parse_index
+        define_locals
+            i32 index_node
+
+        ; expect_token(op_left_bracket)
+        i32.const $g_op_left_bracket
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; index_node = parse_expression()
+        i32.const sleb 0 ; min_precedence
+        call $f_parse_expression
+        local.set $index_node
+
+        ; expect_token(op_right_bracket)
+        i32.const $g_op_right_bracket
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return create_node(NODE_INDEX, array_node, index_node)
+        i32.const $NODE_INDEX
+        local.get $array_node
+        local.get $index_node
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses an identifier and creates its corresponding node.
+    define_code none ; parse_identifier
+        define_locals
+            i32 name_token
+
+        ; name_token = consume_token()
+        call $f_consume_token
+        local.set $name_token
+
+        ; return create_node(NODE_IDENTIFIER, name_token)
+        i32.const $NODE_IDENTIFIER
+        local.get $name_token
+        i32.const sleb 0 ; b
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses a function call using an existing callee node.
+    define_code i32 callee ; parse_call
+        define_locals
+            i32 argument_list
+
+        ; expect_token(op_left_parenthesis)
+        i32.const $g_op_left_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; argument_list = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $argument_list
+
+        ; if not check_token(op_right_parenthesis):
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_check_token
+        i32.eqz
+        if NO_RETURN
+            ; argument_list = parse_arguments()
+            call $f_parse_arguments
+            local.set $argument_list
+        end
+
+        ; expect_token(op_right_parenthesis)
+        i32.const $g_op_right_parenthesis
+        i32.load $l_global $m_data uleb 0
+        call $f_expect_token
+        drop
+
+        ; return create_node(NODE_CALL, callee, argument_list)
+        i32.const $NODE_CALL
+        local.get $callee
+        local.get $argument_list
+        i32.const sleb 0 ; c
+        i32.const sleb 0 ; flags
+        call $f_create_node
+        return
+    code_end
+
+    ; Parses a list of function argument expressions.
+    define_code none ; parse_arguments
+        define_locals
+            i32 arguments
+            i32 argument
+
+        ; arguments = NULL_NODE
+        i32.const $NULL_NODE
+        local.set $arguments
+
+        ; while has_token():
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                call $f_has_token
+                i32.eqz
+                br_if ^break_loop
+
+                ; argument = parse_expression()
+                i32.const sleb 0 ; min_precedence
+                call $f_parse_expression
+                local.set $argument
+
+                ; arguments = append_list(arguments, argument)
+                local.get $arguments
+                local.get $argument
+                call $f_append_list
+                local.set $arguments
+
+                ; if not match_token(op_comma):
+                i32.const $g_op_comma
+                i32.load $l_global $m_data uleb 0
+                call $f_match_token
+                i32.eqz
+                if NO_RETURN
+                    ; break
+                    br ^break_loop
+                end
+
+                br ^continue_loop
+            end
+        end
+
+        ; return arguments
+        local.get $arguments
+        return
+    code_end
+
+    ; Parser errors and AST diagnostics
+
+    ; Reports a syntax error at the specified token.
+    define_code i32 token i32 error_id ; parser_error
+        define_locals none
+
+        ; print_string(s_compiler_colon)
+        i32.const $s_compiler_colon
+        call $f_print_string
+
+        ; if error_id == UNEXPECTED_TOKEN:
+        local.get $error_id
+        i32.const $UNEXPECTED_TOKEN
+        i32.eq
+        if NO_RETURN
+            ; print_string(s_parser_error_unexpected_token)
+            i32.const $s_parser_error_unexpected_token
+            call $f_print_string
+        end
+
+        ; if error_id == INVALID_TYPE:
+        local.get $error_id
+        i32.const $INVALID_TYPE
+        i32.eq
+        if NO_RETURN
+            ; print_string(s_parser_error_invalid_type)
+            i32.const $s_parser_error_invalid_type
+            call $f_print_string
+        end
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_token_colon)
+        i32.const $s_token_colon
+        call $f_print_string
+
+        ; print_token(token)
+        local.get $token
+        call $f_print_token
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; exit_program(1)
+        i32.const sleb 1
+        call $f_exit_program
+    code_end
+
+    ; Prints the contents of an individual AST node.
+    define_code i32 node ; print_node
+        define_locals none
+
+        ; if node == NULL_NODE:
+        local.get $node
+        i32.const $NULL_NODE
+        i32.eq
+        if NO_RETURN
+            ; print_string(s_print_node_s1)
+            i32.const $s_print_node_s1
+            call $f_print_string
+
+            ; return
+            return
+        end
+
+        ; print_string(s_print_node_s2)
+        i32.const $s_print_node_s2
+        call $f_print_string
+
+        ; print_i32(node)
+        local.get $node
+        call $f_print_i32
+
+        ; print_string(s_print_node_s3)
+        i32.const $s_print_node_s3
+        call $f_print_string
+
+        ; print_i32(get_node_type(node))
+        local.get $node
+        call $f_get_node_type
+        call $f_print_i32
+
+        ; print_string(s_print_node_s4)
+        i32.const $s_print_node_s4
+        call $f_print_string
+
+        ; print_i32(get_node_flags(node))
+        local.get $node
+        call $f_get_node_flags
+        call $f_print_i32
+
+        ; print_string(s_print_node_s5)
+        i32.const $s_print_node_s5
+        call $f_print_string
+
+        ; print_i32(get_node_a(node))
+        local.get $node
+        call $f_get_node_a
+        call $f_print_i32
+
+        ; print_string(s_print_node_s6)
+        i32.const $s_print_node_s6
+        call $f_print_string
+
+        ; print_i32(get_node_b(node))
+        local.get $node
+        call $f_get_node_b
+        call $f_print_i32
+
+        ; print_string(s_print_node_s7)
+        i32.const $s_print_node_s7
+        call $f_print_string
+
+        ; print_i32(get_node_c(node))
+        local.get $node
+        call $f_get_node_c
+        call $f_print_i32
+
+        ; print_string(s_print_node_s8)
+        i32.const $s_print_node_s8
+        call $f_print_string
+    code_end
+
+    ; Prints indentation based on the current AST depth.
+    define_code i32 depth ; print_indent
+        define_locals
+            i32 i
+
+        ; for i in range(depth):
+        i32.const sleb 0
+        local.set $i
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $i
+                local.get $depth
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; print_char(ord(' '))
+                i32.const sleb 32 ; ' '
+                call $f_print_char
+
+                ; print_char(ord(' '))
+                i32.const sleb 32 ; ' '
+                call $f_print_char
+
+                ; print_char(ord(' '))
+                i32.const sleb 32 ; ' '
+                call $f_print_char
+
+                ; print_char(ord(' '))
+                i32.const sleb 32 ; ' '
+                call $f_print_char
+
+                local.get $i
+                i32.const sleb 1
+                i32.add
+                local.set $i
+                br ^continue_loop
+            end
+        end
+    code_end
+
+    ; Prints a referenced lexer token at the specified depth.
+    define_code i32 token i32 depth ; print_ast_token
+        define_locals none
+
+        ; print_indent(depth)
+        local.get $depth
+        call $f_print_indent
+
+        ; print_token(token)
+        local.get $token
+        call $f_print_token
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+    code_end
+
+    ; Recursively prints the abstract syntax tree.
+    define_code i32 node i32 depth ; print_ast
+        define_locals
+            i32 type_id
+            i32 a
+            i32 b
+            i32 c
+
+        ; if node == NULL_NODE:
+        local.get $node
+        i32.const $NULL_NODE
+        i32.eq
+        if NO_RETURN
+            ; return
+            return
+        end
+
+        ; type_id = get_node_type(node)
+        local.get $node
+        call $f_get_node_type
+        local.set $type_id
+
+        ; a = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $a
+
+        ; b = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $b
+
+        ; c = get_node_c(node)
+        local.get $node
+        call $f_get_node_c
+        local.set $c
+
+        ; print_indent(depth)
+        local.get $depth
+        call $f_print_indent
+
+        ; print_node(node)
+        local.get $node
+        call $f_print_node
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; depth += 1
+        local.get $depth
+        i32.const sleb 1
+        i32.add
+        local.set $depth
+
+        ; if type_id == NODE_PROGRAM:
+        local.get $type_id
+        i32.const $NODE_PROGRAM
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_LIST:
+        local.get $type_id
+        i32.const $NODE_LIST
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth - 1)
+            local.get $b
+            local.get $depth
+            i32.const sleb 1
+            i32.sub
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_FUNCTION:
+        local.get $type_id
+        i32.const $NODE_FUNCTION
+        i32.eq
+        if NO_RETURN
+            ; print_ast_token(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast_token
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(c, depth)
+            local.get $c
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_SIGNATURE:
+        local.get $type_id
+        i32.const $NODE_SIGNATURE
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_PARAMETER:
+        local.get $type_id
+        i32.const $NODE_PARAMETER
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast_token(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast_token
+            return
+        end
+
+        ; if type_id == NODE_BLOCK:
+        local.get $type_id
+        i32.const $NODE_BLOCK
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_VARIABLE:
+        local.get $type_id
+        i32.const $NODE_VARIABLE
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast_token(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast_token
+
+            ; print_ast(c, depth)
+            local.get $c
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_ASSIGNMENT:
+        local.get $type_id
+        i32.const $NODE_ASSIGNMENT
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast_token(c, depth)
+            local.get $c
+            local.get $depth
+            call $f_print_ast_token
+            return
+        end
+
+        ; if type_id == NODE_BINARY:
+        local.get $type_id
+        i32.const $NODE_BINARY
+        i32.eq
+        if NO_RETURN
+            ; print_ast_token(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast_token
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(c, depth)
+            local.get $c
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_UNARY:
+        local.get $type_id
+        i32.const $NODE_UNARY
+        i32.eq
+        if NO_RETURN
+            ; print_ast_token(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast_token
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_LITERAL:
+        local.get $type_id
+        i32.const $NODE_LITERAL
+        i32.eq
+        if NO_RETURN
+            ; print_ast_token(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast_token
+            return
+        end
+
+        ; if type_id == NODE_IDENTIFIER:
+        local.get $type_id
+        i32.const $NODE_IDENTIFIER
+        i32.eq
+        if NO_RETURN
+            ; print_ast_token(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast_token
+            return
+        end
+
+        ; if type_id == NODE_RETURN:
+        local.get $type_id
+        i32.const $NODE_RETURN
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_IF:
+        local.get $type_id
+        i32.const $NODE_IF
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(c, depth)
+            local.get $c
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_WHILE:
+        local.get $type_id
+        i32.const $NODE_WHILE
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_CALL:
+        local.get $type_id
+        i32.const $NODE_CALL
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+            return
+        end
+
+        ; if type_id == NODE_TYPE:
+        local.get $type_id
+        i32.const $NODE_TYPE
+        i32.eq
+        if NO_RETURN
+            ; print_ast_token(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast_token
+            return
+        end
+
+        ; if type_id == NODE_INDEX:
+        local.get $type_id
+        i32.const $NODE_INDEX
+        i32.eq
+        if NO_RETURN
+            ; print_ast(a, depth)
+            local.get $a
+            local.get $depth
+            call $f_print_ast
+
+            ; print_ast(b, depth)
+            local.get $b
+            local.get $depth
+            call $f_print_ast
+        end
     code_end
 
     define_code none ; compile
@@ -5028,8 +8135,10 @@ SECTION SECTION_CODE
 
     define_code none ; main
         define_locals none
-        ; TODO: connect lex, parse, and compile when those stages are implemented.
-        ; Do not create/truncate output while this is only a CLI scaffold.
+        call $f_lex
+        call $f_parse
+
+        ; Stop before opening the output file until code generation is available.
         i32.const $s_not_implemented
         call $f_runtime_error
     code_end
@@ -5217,7 +8326,32 @@ SECTION SECTION_DATA
     define_data active $s_directory STRING_NT "Expose a working directory with --dir . (guest name . or /)"
     define_data active $s_args_capacity STRING_NT "Command-line argument storage exceeds 32768 bytes"
     define_data active $s_io_error STRING_NT "File input/output operation failed"
-    define_data active $s_not_implemented STRING_NT "Compiler stages are not implemented yet"
+    define_data active $s_not_implemented STRING_NT "Symbol resolution and code generation are not implemented yet"
+
+    define_data active $s_index_out_of_bounds STRING_NT "Index Out of Bounds."
+    define_data active $s_expected_token_found_end_of_file STRING_NT "Expected token, found end of file."
+    define_data active $s_parser_error_unexpected_token STRING_NT "Parser error, unexepcted token."
+    define_data active $s_parser_error_invalid_type STRING_NT "Parser error, invalid type."
+    define_data active $s_token_colon STRING_NT "Token: "
+    define_data active $s_print_token_s1 STRING_NT "Token "
+    define_data active $s_print_token_s2 STRING_NT " { type: "
+    define_data active $s_print_token_s3 STRING_NT ", length: "
+    define_data active $s_print_token_s4 STRING_NT ", start: "
+    define_data active $s_print_token_s5 STRING_NT ", value: "
+    define_data active $s_print_token_s6 STRING_NT " }"
+    define_data active $s_print_node_s1 STRING_NT "NULL"
+    define_data active $s_print_node_s2 STRING_NT "Node "
+    define_data active $s_print_node_s3 STRING_NT " { type: "
+    define_data active $s_print_node_s4 STRING_NT ", flags: "
+    define_data active $s_print_node_s5 STRING_NT ", a: "
+    define_data active $s_print_node_s6 STRING_NT ", b: "
+    define_data active $s_print_node_s7 STRING_NT ", c: "
+    define_data active $s_print_node_s8 STRING_NT " }"
+    define_data active $s_eof STRING_NT "EOF"
+
+    ; The first allocatable node starts after the reserved null node.
+    define_data active $g_parser_pointer DATA 4 uleb 16 uleb 0 uleb 0 uleb 0
+    define_data active $g_parser_stack_length DATA 4 uleb 0 uleb 0 uleb 16 uleb 0
 
     ; Python lexer token IDs and buffer capacity (little-endian i32 values).
     define_data active $g_other_builtin_type DATA 4 uleb 1 uleb 0 uleb 0 uleb 0
