@@ -9,20 +9,23 @@ from pathlib import Path
 INPUT_LIMIT = 4 * 1024 * 1024 # global
 OUTPUT_LIMIT = 4 * 1024 * 1024 # global
 
+input_name = "" # global
+output_path = "" # global
+
 source_buffer = [] # global memory
 output_buffer = [] # global output buffer
 
 stack_length = 0 # global
 
 # lexer { type_id: byte, length: byte, start: int }, taking up (1 + 1 + 4) = 6 bytes
-lexer_stack_pointer = 0 # global
-lexer_stack_length = 1024 * 1024 # global
-lexer_buffer = [0] * lexer_stack_length # global token buffer
+lexer_stack_pointer = 0
+lexer_stack_length = 1024 * 1024
+lexer_buffer = [0] * lexer_stack_length 
 
 # Parser
 token_count = 0
-parser_stack_length = 1024 * 1024 # global
-parser_buffer = [0] * parser_stack_length # global AST buffer
+parser_stack_length = 1024 * 1024 
+parser_buffer = [0] * parser_stack_length 
 
 # Resolver
 symbol_buffer_length = 1024 * 1024
@@ -32,19 +35,46 @@ binding_buffer = [0] * binding_buffer_length
 scope_buffer_length = 256 * 1024
 scope_buffer = [0] * scope_buffer_length
 
-codegen_type_buffer = [] # global type buffer 
-codegen_import_buffer = [] # global import buffer 
-codegen_function_buffer = [] # global function buffer 
-codegen_memory_buffer = [] # global memory buffer 
-codegen_export_buffer = [] # global export buffer 
-codegen_code_buffer = [] # global code buffer 
-codegen_locals_buffer = [] # global locals buffer 
-codegen_data_buffer = [] # global data buffer 
-codegen_custom_buffer = [] # global custom buffer 
-codegen_locals_buffer = [] # global function loals buffer
+# Codegen
+codegen_type_buffer_ptr = 0
+codegen_type_buffer_length = 1024 * 256 * 2
+codegen_type_buffer = [0] * codegen_type_buffer_length
 
-output_path = "" # global
-input_name = "" # global
+codegen_import_buffer_ptr = 0
+codegen_import_buffer_length = 1024 * 256 * 2
+codegen_import_buffer = [0] * codegen_import_buffer_length
+
+codegen_function_buffer_ptr = 0
+codegen_function_buffer_length = 1024 * 256 * 2
+codegen_function_buffer = [0] * codegen_function_buffer_length
+
+codegen_memory_buffer_ptr = 0
+codegen_memory_buffer_length = 1024 * 256
+codegen_memory_buffer = [0] * codegen_memory_buffer_length
+
+codegen_global_buffer_ptr = 0
+codegen_global_buffer_length = 1024 * 256
+codegen_global_buffer = [0] * codegen_global_buffer_length
+
+codegen_export_buffer_ptr = 0
+codegen_export_buffer_length = 1024 * 256 * 2
+codegen_export_buffer = [0] * codegen_export_buffer_length
+
+codegen_code_buffer_ptr = 0
+codegen_code_buffer_length = 1024 * 1024 * 2
+codegen_code_buffer = [0] * codegen_code_buffer_length
+
+codegen_data_buffer_ptr = 0
+codegen_data_buffer_length = 1024 * 1024
+codegen_data_buffer = [0] * codegen_data_buffer_length
+
+codegen_locals_buffer_ptr = 0
+codegen_locals_buffer_length = 1024 * 1024
+codegen_locals_buffer = [0] * codegen_locals_buffer_length
+
+codegen_custom_buffer_ptr = 0
+codegen_custom_buffer_length = 1024 * 2
+codegen_custom_buffer = [0] * codegen_custom_buffer_length
 
 # strings
 s_output_limit = "Generated binary exceeds the output buffer capacity\0"
@@ -104,6 +134,8 @@ s_print_symbol_s11 = "}\0"
 s_print_symbol_table_s1 = "Symbol Table:\0"
 s_print_symbol_table_s2 = "Symbol count:\0"
 s_unsupported_type = "Codegen error, Unsupported type.\0"
+s_Invalid_codegen_output_section = "Invalid codegen output section.\0"
+s_codegen_buffers_out_of_memory = "Codegen Error, buffer out of memory.\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -2284,10 +2316,6 @@ def print_symbol_table() -> None:
 # Codegen
 # -----------------------------------------------------------------------------
 
-# -----------------------------------------------------------------------------
-# Codegen
-# -----------------------------------------------------------------------------
-
 # CONSTANTS -------------------------------------------------------------------
 
 TYPE_VOID = 0
@@ -2305,21 +2333,7 @@ SECTION_EXPORT = 7
 SECTION_CODE = 10
 SECTION_DATA = 11
 SECTION_CUSTOM = 0
-
-# BUFFERS ---------------------------------------------------------------------
-
-codegen_type_buffer = []
-codegen_import_buffer = []
-codegen_function_buffer = []
-codegen_memory_buffer = []
-codegen_global_buffer = []
-codegen_export_buffer = []
-codegen_code_buffer = []
-codegen_locals_buffer = []
-codegen_data_buffer = []
-codegen_custom_buffer = []
-
-codegen_output_buffer = []
+SECTION_LOCALS = -1
 
 # STATE -----------------------------------------------------------------------
 
@@ -2328,45 +2342,180 @@ codegen_current_function = NULL_SYMBOL
 codegen_current_return_type = TYPE_VOID
 codegen_control_depth = 0
 
+# APPEND TO BUFFERS -----------------------------------------------------------
+
+def append_type_section(char: int) -> None:
+    global codegen_type_buffer_ptr
+    if codegen_type_buffer_ptr >= codegen_type_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_type_buffer[codegen_type_buffer_ptr] = char
+    codegen_type_buffer_ptr += 1
+
+def append_import_section(char: int) -> None:
+    global codegen_import_buffer_ptr
+    if codegen_import_buffer_ptr >= codegen_import_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_import_buffer[codegen_import_buffer_ptr] = char
+    codegen_import_buffer_ptr += 1
+    
+def append_function_section(char: int) -> None:
+    global codegen_function_buffer_ptr
+    if codegen_function_buffer_ptr >= codegen_function_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_function_buffer[codegen_function_buffer_ptr] = char
+    codegen_function_buffer_ptr += 1
+
+def append_memory_section(char: int) -> None:
+    global codegen_memory_buffer_ptr
+    if codegen_memory_buffer_ptr >= codegen_memory_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_memory_buffer[codegen_memory_buffer_ptr] = char
+    codegen_memory_buffer_ptr += 1
+
+def append_global_section(char: int) -> None:
+    global codegen_global_buffer_ptr
+    if codegen_global_buffer_ptr >= codegen_global_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_global_buffer[codegen_global_buffer_ptr] = char
+    codegen_global_buffer_ptr += 1
+
+def append_export_section(char: int) -> None:
+    global codegen_export_buffer_ptr
+    if codegen_export_buffer_ptr >= codegen_export_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_export_buffer[codegen_export_buffer_ptr] = char
+    codegen_export_buffer_ptr += 1
+
+def append_code_section(char: int) -> None:
+    global codegen_code_buffer_ptr
+    if codegen_code_buffer_ptr >= codegen_code_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_code_buffer[codegen_code_buffer_ptr] = char
+    codegen_code_buffer_ptr += 1
+
+def append_data_section(char: int) -> None:
+    global codegen_data_buffer_ptr
+    if codegen_data_buffer_ptr >= codegen_data_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_data_buffer[codegen_data_buffer_ptr] = char
+    codegen_data_buffer_ptr += 1
+
+def append_locals_section(char: int) -> None:
+    global codegen_locals_buffer_ptr
+    if codegen_locals_buffer_ptr >= codegen_locals_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_locals_buffer[codegen_locals_buffer_ptr] = char
+    codegen_locals_buffer_ptr += 1
+
+def append_custom_section(char: int) -> None:
+    global codegen_custom_buffer_ptr
+    if codegen_custom_buffer_ptr >= codegen_custom_buffer_length:
+        runtime_error(s_codegen_buffers_out_of_memory)
+    codegen_custom_buffer[codegen_custom_buffer_ptr] = char
+    codegen_custom_buffer_ptr += 1
+
+def reset_locals_buffer() -> None:
+    global codegen_locals_buffer_ptr
+    codegen_locals_buffer_ptr = 0
+    
 # OUTPUT EMISSION -------------------------------------------------------------
-
-# Emits a single character into the active output buffer.
-def emit(char: int) -> None:
-    pass
-
-# Emits a sequence of characters.
-def emit_string(string: str) -> None:
-    pass
-
-# Emits the textual representation of an integer.
-def emit_integer(number: int) -> None:
-    pass
-
-# Emits the textual representation of a floating-point number.
-def emit_floating(number: float) -> None:
-    pass
-
-# Emits the original source text associated with a lexer token.
-def emit_token(token: int) -> None:
-    pass
-
-# Emits a newline character.
-def emit_newline() -> None:
-    pass
-
-# Emits a space character.
-def emit_space() -> None:
-    pass
 
 # Changes the active output section.
 def set_output_section(section: int) -> None:
-    pass
+    global codegen_current_section
+    codegen_current_section = section
+
+# Emits a single character into the active output buffer.
+def emit(char: int) -> None:
+    section = codegen_current_section
+
+    if section == SECTION_TYPE:
+        append_type_section(char)
+    elif section == SECTION_IMPORT:
+        append_import_section(char)
+    elif section == SECTION_FUNCTION:
+        append_function_section(char)
+    elif section == SECTION_MEMORY:
+        append_memory_section(char)
+    elif section == SECTION_GLOBAL:
+        append_global_section(char)
+    elif section == SECTION_EXPORT:
+        append_export_section(char)
+    elif section == SECTION_CODE:
+        append_code_section(char)
+    elif section == SECTION_LOCALS:
+        append_locals_section(char)
+    elif section == SECTION_DATA:
+        append_data_section(char)
+    elif section == SECTION_CUSTOM:
+        append_custom_section(char)
+    else:
+        runtime_error(s_Invalid_codegen_output_section)
+
+# Emits a sequence of characters.
+def emit_string(string: str) -> None:
+    index = 0
+    while index < len(string):
+        emit(ord(string[index]))
+        index += 1
+
+# Emits the textual representation of an integer.
+def emit_integer(number: int) -> None:
+    if number < 0:
+        emit(ord('-'))
+        number = -number
+
+    divisor = 1
+    while number // divisor >= 10:
+        divisor *= 10
+
+    while divisor > 0:
+        digit = (number // divisor) % 10
+        emit(ord('0') + digit)
+        divisor //= 10
+
+# Emits the textual representation of a floating-point number.
+def emit_floating(number: float) -> None:
+    emit_string(str(number))
+
+# Emits the original source text associated with a lexer token.
+def emit_token(token: int) -> None:
+    start = get_token_start(token)
+    length = get_token_length(token)
+
+    index = 0
+    while index < length:
+        emit(source_buffer[start + index])
+        index += 1
+
+# Emits a newline character.
+def emit_newline() -> None:
+    emit(10)
+
+# Emits a space character.
+def emit_space() -> None:
+    emit(32)
 
 # TYPE MANAGEMENT -------------------------------------------------------------
 
 # Converts an AST type node into a WebAssembly value type.
 def get_wasm_type(type_node: int) -> int:
-    pass
+    type_token = get_node_a(type_node)
+    token_start = get_token_start(type_token)
+    token_length = get_token_length(type_token)
+    
+    if equals4(token_start, token_length, ord('v'), ord('o'), ord('i'), ord('d')):
+        return TYPE_VOID
+    elif equals5(token_start, token_length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
+        return TYPE_F32
+    elif equals6(token_start, token_length, ord('d'), ord('o'), ord('u'), ord('b'), ord('l'), ord('e')):
+        return TYPE_F64
+    elif equals3(token_start, token_length, ord('i'), ord('n'), ord('t')):
+        return TYPE_I32
+    elif equals4(token_start, token_length, ord('l'), ord('o'), ord('n'), ord('g')):
+        return TYPE_I64
+    runtime_error(s_unsupported_type)
+
 
 # Returns the WebAssembly type associated with a variable or parameter symbol.
 def get_symbol_wasm_type(symbol: int) -> int:
