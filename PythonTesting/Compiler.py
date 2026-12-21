@@ -1854,11 +1854,11 @@ def find_symbol_in_scope(name_token: int, scope: int) -> int:
     while symbol < symbol_count:
         if get_symbol_scope(symbol) == scope:
             if compare_tokens(get_symbol_name(symbol), name_token):
-                return True
-            
+                return symbol
+
         symbol += 1
 
-    return False
+    return NULL_SYMBOL
 
 # Finds a symbol by searching the current scope and its parents.
 def find_symbol(name_token: int) -> int:

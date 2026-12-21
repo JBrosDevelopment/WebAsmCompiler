@@ -1,5 +1,5 @@
-; Compiler 0.0: CLI, runtime helpers, lexer and parser.
-; Symbol resolution and code generation remain TODOs.
+; Compiler 0.0: CLI, runtime helpers, lexer, parser and symbolizer.
+; Code generation remains a TODO.
 
 #l_global 66
 #l_read 64
@@ -97,6 +97,29 @@
 ; NODE_INDEX        array_node          index_node          unused
 ; NODE_ARRAY        element_type_node   size_node           unused
 
+; Symbolizer records. Scope and binding entries are indexed by AST node.
+#SYMBOL_LENGTH 24
+#SCOPE_LENGTH 4
+#BINDING_LENGTH 4
+#NULL_SYMBOL 0
+#GLOBAL_SCOPE 0
+#INVALID_INDEX 4294967295
+
+#SYMBOL_FUNCTION 1
+#SYMBOL_GLOBAL 2
+#SYMBOL_LOCAL 3
+#SYMBOL_PARAMETER 4
+
+; A symbol occupies 24 bytes. Bytes 2 and 3 are reserved.
+; Each field after the flags and padding is a little-endian u32.
+#SYMBOL_KIND_OFFSET 0
+#SYMBOL_FLAGS_OFFSET 1
+#SYMBOL_NAME_OFFSET 4
+#SYMBOL_TYPE_OFFSET 8
+#SYMBOL_DECLARATION_OFFSET 12
+#SYMBOL_SCOPE_OFFSET 16
+#SYMBOL_INDEX_OFFSET 20
+
 define_globals 0 ; start globals at 0 in data memory
     i32 other_builtin_type ; = 1 
     i32 other_identifier ; = 2 
@@ -188,6 +211,18 @@ define_globals 0 ; start globals at 0 in data memory
     i32 parser_pointer
     i32 parser_stack_length
     i32 root_node
+
+    ; Symbol zero is reserved for NULL_SYMBOL.
+    i32 symbol_buffer_length
+    i32 binding_buffer_length
+    i32 scope_buffer_length
+    i32 symbol_pointer
+    i32 current_scope
+    i32 current_function
+    i32 function_count
+    i32 import_count
+    i32 global_count
+    i32 local_count
 end
 
 ; Declare addresses only; SECTION_DATA below supplies the actual bytes.
@@ -217,7 +252,7 @@ define_strings 1000
     directory STRING_NT "Expose a working directory with --dir . (guest name . or /)"
     args_capacity STRING_NT "Command-line argument storage exceeds 32768 bytes"
     io_error STRING_NT "File input/output operation failed"
-    not_implemented STRING_NT "Symbol resolution and code generation are not implemented yet"
+    not_implemented STRING_NT "Code generation is not implemented yet"
 
     ; Token quotes are printed with print_char because WAL strings are literal.
     index_out_of_bounds STRING_NT "Index Out of Bounds."
@@ -240,6 +275,22 @@ define_strings 1000
     print_node_s7 STRING_NT ", c: "
     print_node_s8 STRING_NT " }"
     eof STRING_NT "EOF"
+
+    ; Symbolizer diagnostics and table output.
+    undefined_symbol STRING_NT "Symbolizer error, undefined symbol."
+    print_symbol_s1 STRING_NT "Symbol "
+    print_symbol_s2 STRING_NT " {"
+    print_symbol_s3 STRING_NT "    kind: "
+    print_symbol_s4 STRING_NT "    flags: "
+    print_symbol_s5 STRING_NT "    name: "
+    print_symbol_s6 STRING_NT "    type: "
+    print_symbol_s7 STRING_NT "    declaration: "
+    print_symbol_s8 STRING_NT "    scope: "
+    print_symbol_s9 STRING_NT "    index: INVALID"
+    print_symbol_s10 STRING_NT "    index: "
+    print_symbol_s11 STRING_NT "}"
+    print_symbol_table_s1 STRING_NT "Symbol Table:"
+    print_symbol_table_s2 STRING_NT "Symbol count:"
 end
 
 
@@ -414,6 +465,61 @@ SECTION SECTION_FUNCTION
     define_function $t_i32__void print_indent
     define_function $t_i32_i32__void print_ast_token
     define_function $t_i32_i32__void print_ast
+
+    ; Symbolizer
+    define_function $t_i32__i32 binding_read_u32
+    define_function $t_i32_i32__void binding_write_u32
+    define_function $t_i32__i32 get_binding_address
+    define_function $t_i32__i32 scope_read_u32
+    define_function $t_i32_i32__void scope_write_u32
+    define_function $t_i32__i32 symbol_read_u32
+    define_function $t_i32_i32__void symbol_write_u32
+    define_function $t_i32__i32 get_symbol_address
+    define_function $t_i32_i32_i32_i32_i32_i32_i32__i32 create_symbol
+    define_function $t_i32__i32 get_symbol_kind
+    define_function $t_i32__i32 get_symbol_flags
+    define_function $t_i32__i32 get_symbol_name
+    define_function $t_i32__i32 get_symbol_type
+    define_function $t_i32__i32 get_symbol_declaration
+    define_function $t_i32__i32 get_symbol_scope
+    define_function $t_i32__i32 get_symbol_index
+    define_function $t_i32_i32__void set_symbol_index
+    define_function $t_i32_i32__i32 compare_tokens
+    define_function $t_i32_i32__i32 find_symbol_in_scope
+    define_function $t_i32__i32 find_symbol
+    define_function $t_i32__void enter_scope
+    define_function $t_void__void exit_scope
+    define_function $t_i32__i32 get_scope_parent
+    define_function $t_i32_i32__void bind_symbol
+    define_function $t_i32__i32 get_bound_symbol
+    define_function $t_void__void symbolize
+    define_function $t_i32__void symbolize_program
+    define_function $t_i32__void collect_declaration
+    define_function $t_i32__void symbolize_declaration
+    define_function $t_i32_i32__void symbolize_block
+    define_function $t_i32__void symbolize_statement
+    define_function $t_i32__void symbolize_function
+    define_function $t_i32__void symbolize_parameters
+    define_function $t_i32__void symbolize_parameter
+    define_function $t_i32__void symbolize_variable
+    define_function $t_i32__void symbolize_return
+    define_function $t_i32__void symbolize_if
+    define_function $t_i32__void symbolize_while
+    define_function $t_i32__void symbolize_expression
+    define_function $t_i32__void symbolize_identifier
+    define_function $t_i32__void symbolize_binary
+    define_function $t_i32__void symbolize_unary
+    define_function $t_i32__void symbolize_assignment
+    define_function $t_i32__void symbolize_call
+    define_function $t_i32__void symbolize_arguments
+    define_function $t_i32__void symbolize_index
+    define_function $t_void__void assign_function_indices
+    define_function $t_void__void assign_global_indices
+    define_function $t_i32_i32__i32 is_scope_within
+    define_function $t_i32__void assign_local_indices
+    define_function $t_i32__void print_symbol
+    define_function $t_void__void print_symbol_table
+
     define_function $t_void__void compile
     define_function $t_void__void main
     define_function $t_i32__i32 strlen
@@ -8128,6 +8234,2334 @@ SECTION SECTION_CODE
         end
     code_end
 
+    ; Binding buffer access
+
+    ; Reads an unsigned 32-bit integer from binding_buffer.
+    define_code i32 address ; binding_read_u32
+        define_locals none
+
+        ; return binding_buffer[address] | binding_buffer[address + 1] << 8 | binding_buffer[address + 2] <<
+        ; 16 | binding_buffer[address + 3] << 24
+        local.get $address
+        i32.load8_u $l_read $m_binding uleb 0
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_binding uleb 0
+        i32.const sleb 8
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.load8_u $l_read $m_binding uleb 0
+        i32.const sleb 16
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.load8_u $l_read $m_binding uleb 0
+        i32.const sleb 24
+        i32.shl
+        i32.or
+        return
+    code_end
+
+    ; Writes an unsigned 32-bit integer into binding_buffer.
+    define_code i32 address i32 value ; binding_write_u32
+        define_locals none
+
+        ; binding_buffer[address] = value & 255
+        local.get $address
+        local.get $value
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_binding uleb 0
+
+        ; binding_buffer[address + 1] = value >> 8 & 255
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        local.get $value
+        i32.const sleb 8
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_binding uleb 0
+
+        ; binding_buffer[address + 2] = value >> 16 & 255
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        local.get $value
+        i32.const sleb 16
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_binding uleb 0
+
+        ; binding_buffer[address + 3] = value >> 24 & 255
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        local.get $value
+        i32.const sleb 24
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_binding uleb 0
+    code_end
+
+    ; Converts an AST node index into a binding buffer address.
+    define_code i32 node ; get_binding_address
+        define_locals
+            i64 address
+
+        ; address = node * BINDING_LENGTH
+        local.get $node
+        i64.extend_i32_s
+        i32.const $BINDING_LENGTH
+        i64.extend_i32_s
+        i64.mul
+        local.set $address
+
+        ; if node < 0 or address + BINDING_LENGTH > binding_buffer_length:
+        local.get $node
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i32.const $BINDING_LENGTH
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_binding_buffer_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; return address
+        local.get $address
+        i32.wrap_i64
+        return
+    code_end
+
+    ; Scope buffer access
+
+    ; Reads an unsigned 32-bit integer from scope_buffer.
+    define_code i32 address ; scope_read_u32
+        define_locals none
+
+        ; return scope_buffer[address] | scope_buffer[address + 1] << 8 | scope_buffer[address + 2] << 16 |
+        ; scope_buffer[address + 3] << 24
+        local.get $address
+        i32.load8_u $l_read $m_scope uleb 0
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_scope uleb 0
+        i32.const sleb 8
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.load8_u $l_read $m_scope uleb 0
+        i32.const sleb 16
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.load8_u $l_read $m_scope uleb 0
+        i32.const sleb 24
+        i32.shl
+        i32.or
+        return
+    code_end
+
+    ; Writes an unsigned 32-bit integer into scope_buffer.
+    define_code i32 address i32 value ; scope_write_u32
+        define_locals none
+
+        ; scope_buffer[address] = value & 255
+        local.get $address
+        local.get $value
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_scope uleb 0
+
+        ; scope_buffer[address + 1] = value >> 8 & 255
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        local.get $value
+        i32.const sleb 8
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_scope uleb 0
+
+        ; scope_buffer[address + 2] = value >> 16 & 255
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        local.get $value
+        i32.const sleb 16
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_scope uleb 0
+
+        ; scope_buffer[address + 3] = value >> 24 & 255
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        local.get $value
+        i32.const sleb 24
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_scope uleb 0
+    code_end
+
+    ; Symbol buffer access
+
+    ; Reads an unsigned 32-bit integer from symbol_buffer.
+    define_code i32 address ; symbol_read_u32
+        define_locals none
+
+        ; return symbol_buffer[address] | symbol_buffer[address + 1] << 8 | symbol_buffer[address + 2] << 16 |
+        ; symbol_buffer[address + 3] << 24
+        local.get $address
+        i32.load8_u $l_read $m_symbols uleb 0
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        i32.load8_u $l_read $m_symbols uleb 0
+        i32.const sleb 8
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.load8_u $l_read $m_symbols uleb 0
+        i32.const sleb 16
+        i32.shl
+        i32.or
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.load8_u $l_read $m_symbols uleb 0
+        i32.const sleb 24
+        i32.shl
+        i32.or
+        return
+    code_end
+
+    ; Writes an unsigned 32-bit integer into symbol_buffer.
+    define_code i32 address i32 value ; symbol_write_u32
+        define_locals none
+
+        ; symbol_buffer[address] = value & 255
+        local.get $address
+        local.get $value
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; symbol_buffer[address + 1] = value >> 8 & 255
+        local.get $address
+        i32.const sleb 1
+        i32.add
+        local.get $value
+        i32.const sleb 8
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; symbol_buffer[address + 2] = value >> 16 & 255
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        local.get $value
+        i32.const sleb 16
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; symbol_buffer[address + 3] = value >> 24 & 255
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        local.get $value
+        i32.const sleb 24
+        i32.shr_u
+        i32.const sleb 255
+        i32.and
+        i32.store8 $l_read $m_symbols uleb 0
+    code_end
+
+    ; Converts a symbol index into a byte address.
+    define_code i32 symbol ; get_symbol_address
+        define_locals
+            i64 address
+
+        ; address = SYMBOL_LENGTH * symbol
+        i32.const $SYMBOL_LENGTH
+        i64.extend_i32_s
+        local.get $symbol
+        i64.extend_i32_s
+        i64.mul
+        local.set $address
+
+        ; if symbol < 0 or address + SYMBOL_LENGTH > symbol_buffer_length:
+        local.get $symbol
+        i32.const sleb 0
+        i32.lt_s
+        local.get $address
+        i32.const $SYMBOL_LENGTH
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_symbol_buffer_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        i32.or
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; return address
+        local.get $address
+        i32.wrap_i64
+        return
+    code_end
+
+    ; Allocates and initializes a symbol, returning its index.
+    define_code i32 kind i32 name_token i32 type_node i32 declaration_node i32 scope_node i32 target_index i32 flags ; create_symbol
+        define_locals
+            i32 address
+
+        ; address = symbol_pointer
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        local.set $address
+
+        ; if address + SYMBOL_LENGTH > symbol_buffer_length:
+        local.get $address
+        i64.extend_i32_s
+        i32.const $SYMBOL_LENGTH
+        i64.extend_i32_s
+        i64.add
+        i32.const $g_symbol_buffer_length
+        i32.load $l_global $m_data uleb 0
+        i64.extend_i32_s
+        i64.gt_s
+        if NO_RETURN
+            ; runtime_error(s_index_out_of_bounds)
+            i32.const $s_index_out_of_bounds
+            call $f_runtime_error
+        end
+
+        ; symbol_buffer[address + SYMBOL_KIND_OFFSET] = kind
+        local.get $address
+        i32.const $SYMBOL_KIND_OFFSET
+        i32.add
+        local.get $kind
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; symbol_buffer[address + SYMBOL_FLAGS_OFFSET] = flags
+        local.get $address
+        i32.const $SYMBOL_FLAGS_OFFSET
+        i32.add
+        local.get $flags
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; Reserved bytes.
+        ; symbol_buffer[address + 2] = 0
+        local.get $address
+        i32.const sleb 2
+        i32.add
+        i32.const sleb 0
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; symbol_buffer[address + 3] = 0
+        local.get $address
+        i32.const sleb 3
+        i32.add
+        i32.const sleb 0
+        i32.store8 $l_read $m_symbols uleb 0
+
+        ; symbol_write_u32(address + SYMBOL_NAME_OFFSET, name_token)
+        local.get $address
+        i32.const $SYMBOL_NAME_OFFSET
+        i32.add
+        local.get $name_token
+        call $f_symbol_write_u32
+
+        ; symbol_write_u32(address + SYMBOL_TYPE_OFFSET, type_node)
+        local.get $address
+        i32.const $SYMBOL_TYPE_OFFSET
+        i32.add
+        local.get $type_node
+        call $f_symbol_write_u32
+
+        ; symbol_write_u32(address + SYMBOL_DECLARATION_OFFSET, declaration_node)
+        local.get $address
+        i32.const $SYMBOL_DECLARATION_OFFSET
+        i32.add
+        local.get $declaration_node
+        call $f_symbol_write_u32
+
+        ; symbol_write_u32(address + SYMBOL_SCOPE_OFFSET, scope_node)
+        local.get $address
+        i32.const $SYMBOL_SCOPE_OFFSET
+        i32.add
+        local.get $scope_node
+        call $f_symbol_write_u32
+
+        ; symbol_write_u32(address + SYMBOL_INDEX_OFFSET, target_index)
+        local.get $address
+        i32.const $SYMBOL_INDEX_OFFSET
+        i32.add
+        local.get $target_index
+        call $f_symbol_write_u32
+
+        ; symbol_pointer += SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $SYMBOL_LENGTH
+        i32.add
+        i32.store $l_global $m_data uleb 0
+
+        ; return address // SYMBOL_LENGTH
+        local.get $address
+        i32.const $SYMBOL_LENGTH
+        i32.div_u
+        return
+    code_end
+
+    ; Returns the kind of a symbol.
+    define_code i32 symbol ; get_symbol_kind
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_buffer[address + SYMBOL_KIND_OFFSET]
+        local.get $address
+        i32.const $SYMBOL_KIND_OFFSET
+        i32.add
+        i32.load8_u $l_read $m_symbols uleb 0
+        return
+    code_end
+
+    ; Returns the flags of a symbol.
+    define_code i32 symbol ; get_symbol_flags
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_buffer[address + SYMBOL_FLAGS_OFFSET]
+        local.get $address
+        i32.const $SYMBOL_FLAGS_OFFSET
+        i32.add
+        i32.load8_u $l_read $m_symbols uleb 0
+        return
+    code_end
+
+    ; Returns the identifier token associated with a symbol.
+    define_code i32 symbol ; get_symbol_name
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_read_u32(address + SYMBOL_NAME_OFFSET)
+        local.get $address
+        i32.const $SYMBOL_NAME_OFFSET
+        i32.add
+        call $f_symbol_read_u32
+        return
+    code_end
+
+    ; Returns the type or signature node associated with a symbol.
+    define_code i32 symbol ; get_symbol_type
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_read_u32(address + SYMBOL_TYPE_OFFSET)
+        local.get $address
+        i32.const $SYMBOL_TYPE_OFFSET
+        i32.add
+        call $f_symbol_read_u32
+        return
+    code_end
+
+    ; Returns the AST node that declares a symbol.
+    define_code i32 symbol ; get_symbol_declaration
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_read_u32(address + SYMBOL_DECLARATION_OFFSET)
+        local.get $address
+        i32.const $SYMBOL_DECLARATION_OFFSET
+        i32.add
+        call $f_symbol_read_u32
+        return
+    code_end
+
+    ; Returns the scope containing a symbol.
+    define_code i32 symbol ; get_symbol_scope
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_read_u32(address + SYMBOL_SCOPE_OFFSET)
+        local.get $address
+        i32.const $SYMBOL_SCOPE_OFFSET
+        i32.add
+        call $f_symbol_read_u32
+        return
+    code_end
+
+    ; Returns the target WebAssembly index of a symbol.
+    define_code i32 symbol ; get_symbol_index
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; return symbol_read_u32(address + SYMBOL_INDEX_OFFSET)
+        local.get $address
+        i32.const $SYMBOL_INDEX_OFFSET
+        i32.add
+        call $f_symbol_read_u32
+        return
+    code_end
+
+    ; Updates the target WebAssembly index of a symbol.
+    define_code i32 symbol i32 index ; set_symbol_index
+        define_locals
+            i32 address
+
+        ; address = get_symbol_address(symbol)
+        local.get $symbol
+        call $f_get_symbol_address
+        local.set $address
+
+        ; symbol_write_u32(address + SYMBOL_INDEX_OFFSET, index)
+        local.get $address
+        i32.const $SYMBOL_INDEX_OFFSET
+        i32.add
+        local.get $index
+        call $f_symbol_write_u32
+    code_end
+
+    ; Symbol lookup
+
+    ; Compares the source text of two lexer tokens.
+    define_code i32 a i32 b ; compare_tokens
+        define_locals
+            i32 length_a
+            i32 length_b
+            i32 i
+
+        ; length_a = get_token_length(a)
+        local.get $a
+        call $f_get_token_length
+        local.set $length_a
+
+        ; length_b = get_token_length(b)
+        local.get $b
+        call $f_get_token_length
+        local.set $length_b
+
+        ; if length_a != length_b:
+        local.get $length_a
+        local.get $length_b
+        i32.ne
+        if NO_RETURN
+            ; return False
+            i32.const sleb 0
+            return
+        end
+
+        ; i = 0
+        i32.const sleb 0
+        local.set $i
+
+        ; while i < length_a:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $i
+                local.get $length_a
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if get_token_character(a, i) != get_token_character(b, i):
+                local.get $a
+                local.get $i
+                call $f_get_token_character
+                local.get $b
+                local.get $i
+                call $f_get_token_character
+                i32.ne
+                if NO_RETURN
+                    ; return False
+                    i32.const sleb 0
+                    return
+                end
+
+                ; i += 1
+                local.get $i
+                i32.const sleb 1
+                i32.add
+                local.set $i
+
+                br ^continue_loop
+            end
+        end
+
+        ; return True
+        i32.const sleb 1
+        return
+    code_end
+
+    ; Finds a symbol by its name within a specified scope.
+    define_code i32 name_token i32 scope ; find_symbol_in_scope
+        define_locals
+            i32 symbol
+            i32 symbol_count
+
+        ; symbol = 1
+        i32.const sleb 1
+        local.set $symbol
+
+        ; symbol_count = symbol_pointer // SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $SYMBOL_LENGTH
+        i32.div_u
+        local.set $symbol_count
+
+        ; while symbol < symbol_count:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $symbol
+                local.get $symbol_count
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if get_symbol_scope(symbol) == scope:
+                local.get $symbol
+                call $f_get_symbol_scope
+                local.get $scope
+                i32.eq
+                if NO_RETURN
+                    ; if compare_tokens(get_symbol_name(symbol), name_token):
+                    local.get $symbol
+                    call $f_get_symbol_name
+                    local.get $name_token
+                    call $f_compare_tokens
+                    if NO_RETURN
+                        ; return symbol
+                        local.get $symbol
+                        return
+                    end
+                end
+
+                ; symbol += 1
+                local.get $symbol
+                i32.const sleb 1
+                i32.add
+                local.set $symbol
+
+                br ^continue_loop
+            end
+        end
+
+        ; return NULL_SYMBOL
+        i32.const $NULL_SYMBOL
+        return
+    code_end
+
+    ; Finds a symbol by searching the current scope and its parents.
+    define_code i32 name_token ; find_symbol
+        define_locals
+            i32 scope
+            i32 symbol
+
+        ; scope = current_scope
+        i32.const $g_current_scope
+        i32.load $l_global $m_data uleb 0
+        local.set $scope
+
+        ; while True:
+        loop NO_RETURN @continue_loop
+
+            ; symbol = find_symbol_in_scope(name_token, scope)
+            local.get $name_token
+            local.get $scope
+            call $f_find_symbol_in_scope
+            local.set $symbol
+
+            ; if symbol != NULL_SYMBOL:
+            local.get $symbol
+            i32.const $NULL_SYMBOL
+            i32.ne
+            if NO_RETURN
+                ; return symbol
+                local.get $symbol
+                return
+            end
+
+            ; if scope == GLOBAL_SCOPE:
+            local.get $scope
+            i32.const $GLOBAL_SCOPE
+            i32.eq
+            if NO_RETURN
+                ; return NULL_SYMBOL
+                i32.const $NULL_SYMBOL
+                return
+            end
+
+            ; scope = get_scope_parent(scope)
+            local.get $scope
+            call $f_get_scope_parent
+            local.set $scope
+
+            br ^continue_loop
+        end
+        hex 00 ; unreachable: the loop returns or continues
+    code_end
+
+    ; Scope management
+
+    ; Records a scope's parent and enters the specified scope.
+    define_code i32 node ; enter_scope
+        define_locals none
+
+        ; scope_write_u32(node * SCOPE_LENGTH, current_scope)
+        local.get $node
+        i32.const $SCOPE_LENGTH
+        i32.mul
+        i32.const $g_current_scope
+        i32.load $l_global $m_data uleb 0
+        call $f_scope_write_u32
+
+        ; current_scope = node
+        i32.const $g_current_scope
+        local.get $node
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Leaves the current scope and restores its parent.
+    define_code none ; exit_scope
+        define_locals none
+
+        ; if current_scope == GLOBAL_SCOPE:
+        i32.const $g_current_scope
+        i32.load $l_global $m_data uleb 0
+        i32.const $GLOBAL_SCOPE
+        i32.eq
+        if NO_RETURN
+            ; return
+            return
+        end
+
+        ; current_scope = get_scope_parent(current_scope)
+        i32.const $g_current_scope
+        i32.const $g_current_scope
+        i32.load $l_global $m_data uleb 0
+        call $f_get_scope_parent
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Returns the parent scope of the specified scope.
+    define_code i32 scope ; get_scope_parent
+        define_locals none
+
+        ; return scope_read_u32(scope * SCOPE_LENGTH)
+        local.get $scope
+        i32.const $SCOPE_LENGTH
+        i32.mul
+        call $f_scope_read_u32
+        return
+    code_end
+
+    ; Symbol bindings
+
+    ; Associates an AST node with its corresponding symbol.
+    define_code i32 node i32 symbol ; bind_symbol
+        define_locals
+            i32 address
+
+        ; address = get_binding_address(node)
+        local.get $node
+        call $f_get_binding_address
+        local.set $address
+
+        ; binding_write_u32(address, symbol)
+        local.get $address
+        local.get $symbol
+        call $f_binding_write_u32
+    code_end
+
+    ; Returns the symbol associated with an AST node.
+    define_code i32 node ; get_bound_symbol
+        define_locals
+            i32 address
+
+        ; address = get_binding_address(node)
+        local.get $node
+        call $f_get_binding_address
+        local.set $address
+
+        ; return binding_read_u32(address)
+        local.get $address
+        call $f_binding_read_u32
+        return
+    code_end
+
+    ; Symbolizer entry point and declaration passes
+
+    ; Initializes the symbolizer and processes the program's AST.
+    define_code none ; symbolize
+        define_locals none
+
+        ; symbol_pointer = SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.const $SYMBOL_LENGTH
+        i32.store $l_global $m_data uleb 0
+
+        ; current_scope = GLOBAL_SCOPE
+        i32.const $g_current_scope
+        i32.const $GLOBAL_SCOPE
+        i32.store $l_global $m_data uleb 0
+
+        ; current_function = NULL_SYMBOL
+        i32.const $g_current_function
+        i32.const $NULL_SYMBOL
+        i32.store $l_global $m_data uleb 0
+
+        ; function_count = 0
+        i32.const $g_function_count
+        i32.const sleb 0
+        i32.store $l_global $m_data uleb 0
+
+        ; import_count = 0
+        i32.const $g_import_count
+        i32.const sleb 0
+        i32.store $l_global $m_data uleb 0
+
+        ; global_count = 0
+        i32.const $g_global_count
+        i32.const sleb 0
+        i32.store $l_global $m_data uleb 0
+
+        ; local_count = 0
+        i32.const $g_local_count
+        i32.const sleb 0
+        i32.store $l_global $m_data uleb 0
+
+        ; symbolize_program(root_node)
+        i32.const $g_root_node
+        i32.load $l_global $m_data uleb 0
+        call $f_symbolize_program
+
+        ; assign_function_indices()
+        call $f_assign_function_indices
+
+        ; assign_global_indices()
+        call $f_assign_global_indices
+    code_end
+
+    ; Collects top-level declarations and processes their contents.
+    define_code i32 node ; symbolize_program
+        define_locals
+            i32 declarations
+            i32 current
+
+        ; declarations = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $declarations
+
+        ; Collect all top-level names before resolving references.
+        ; current = declarations
+        local.get $declarations
+        local.set $current
+
+        ; while current != NULL_NODE:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $current
+                i32.const $NULL_NODE
+                i32.ne
+                i32.eqz
+                br_if ^break_loop
+
+                ; collect_declaration(get_node_a(current))
+                local.get $current
+                call $f_get_node_a
+                call $f_collect_declaration
+
+                ; current = get_node_b(current)
+                local.get $current
+                call $f_get_node_b
+                local.set $current
+
+                br ^continue_loop
+            end
+        end
+
+        ; Resolve initializers and function bodies.
+        ; current = declarations
+        local.get $declarations
+        local.set $current
+
+        ; while current != NULL_NODE:
+        block NO_RETURN @break_loop_2
+            loop NO_RETURN @continue_loop_2
+                local.get $current
+                i32.const $NULL_NODE
+                i32.ne
+                i32.eqz
+                br_if ^break_loop_2
+
+                ; symbolize_declaration(get_node_a(current))
+                local.get $current
+                call $f_get_node_a
+                call $f_symbolize_declaration
+
+                ; current = get_node_b(current)
+                local.get $current
+                call $f_get_node_b
+                local.set $current
+
+                br ^continue_loop_2
+            end
+        end
+    code_end
+
+    ; Registers a top-level function or global variable.
+    define_code i32 node ; collect_declaration
+        define_locals
+            i32 type_id
+            i32 flags
+            i32 name_token
+            i32 signature_node
+            i32 symbol
+            i32 type_node
+
+        ; type_id = get_node_type(node)
+        local.get $node
+        call $f_get_node_type
+        local.set $type_id
+
+        ; flags = get_node_flags(node)
+        local.get $node
+        call $f_get_node_flags
+        local.set $flags
+
+        ; if type_id == NODE_FUNCTION:
+        local.get $type_id
+        i32.const $NODE_FUNCTION
+        i32.eq
+        if NO_RETURN
+            ; name_token = get_node_a(node)
+            local.get $node
+            call $f_get_node_a
+            local.set $name_token
+
+            ; signature_node = get_node_b(node)
+            local.get $node
+            call $f_get_node_b
+            local.set $signature_node
+
+            ; symbol = create_symbol(SYMBOL_FUNCTION, name_token, signature_node, node, GLOBAL_SCOPE,
+            ; INVALID_INDEX, flags)
+            i32.const $SYMBOL_FUNCTION
+            local.get $name_token
+            local.get $signature_node
+            local.get $node
+            i32.const $GLOBAL_SCOPE
+            i32.const $INVALID_INDEX
+            local.get $flags
+            call $f_create_symbol
+            local.set $symbol
+
+            ; bind_symbol(node, symbol)
+            local.get $node
+            local.get $symbol
+            call $f_bind_symbol
+            return
+        end
+
+        ; if type_id == NODE_VARIABLE:
+        local.get $type_id
+        i32.const $NODE_VARIABLE
+        i32.eq
+        if NO_RETURN
+            ; type_node = get_node_a(node)
+            local.get $node
+            call $f_get_node_a
+            local.set $type_node
+
+            ; name_token = get_node_b(node)
+            local.get $node
+            call $f_get_node_b
+            local.set $name_token
+
+            ; symbol = create_symbol(SYMBOL_GLOBAL, name_token, type_node, node, GLOBAL_SCOPE, INVALID_INDEX,
+            ; flags)
+            i32.const $SYMBOL_GLOBAL
+            local.get $name_token
+            local.get $type_node
+            local.get $node
+            i32.const $GLOBAL_SCOPE
+            i32.const $INVALID_INDEX
+            local.get $flags
+            call $f_create_symbol
+            local.set $symbol
+
+            ; bind_symbol(node, symbol)
+            local.get $node
+            local.get $symbol
+            call $f_bind_symbol
+        end
+    code_end
+
+    ; Determines and processes the specified declaration.
+    define_code i32 node ; symbolize_declaration
+        define_locals
+            i32 type_id
+
+        ; type_id = get_node_type(node)
+        local.get $node
+        call $f_get_node_type
+        local.set $type_id
+
+        ; if type_id == NODE_FUNCTION:
+        local.get $type_id
+        i32.const $NODE_FUNCTION
+        i32.eq
+        if NO_RETURN
+            ; symbolize_function(node)
+            local.get $node
+            call $f_symbolize_function
+            return
+        end
+
+        ; if type_id == NODE_VARIABLE:
+        local.get $type_id
+        i32.const $NODE_VARIABLE
+        i32.eq
+        if NO_RETURN
+            ; symbolize_variable(node)
+            local.get $node
+            call $f_symbolize_variable
+        end
+    code_end
+
+    ; Processes all statements contained within a block.
+    define_code i32 node i32 new_scope ; symbolize_block
+        define_locals
+            i32 current
+
+        ; if new_scope:
+        local.get $new_scope
+        if NO_RETURN
+            ; enter_scope(node)
+            local.get $node
+            call $f_enter_scope
+        end
+
+        ; current = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $current
+
+        ; while current != NULL_NODE:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $current
+                i32.const $NULL_NODE
+                i32.ne
+                i32.eqz
+                br_if ^break_loop
+
+                ; symbolize_statement(get_node_a(current))
+                local.get $current
+                call $f_get_node_a
+                call $f_symbolize_statement
+
+                ; current = get_node_b(current)
+                local.get $current
+                call $f_get_node_b
+                local.set $current
+
+                br ^continue_loop
+            end
+        end
+
+        ; if new_scope:
+        local.get $new_scope
+        if NO_RETURN
+            ; exit_scope()
+            call $f_exit_scope
+        end
+    code_end
+
+    ; Determines and processes the specified statement.
+    define_code i32 node ; symbolize_statement
+        define_locals
+            i32 type_id
+
+        ; if node == NULL_NODE:
+        local.get $node
+        i32.const $NULL_NODE
+        i32.eq
+        if NO_RETURN
+            ; return
+            return
+        end
+
+        ; type_id = get_node_type(node)
+        local.get $node
+        call $f_get_node_type
+        local.set $type_id
+
+        ; if type_id == NODE_BLOCK:
+        local.get $type_id
+        i32.const $NODE_BLOCK
+        i32.eq
+        if NO_RETURN
+            ; symbolize_block(node)
+            local.get $node
+            i32.const sleb 1 ; new_scope
+            call $f_symbolize_block
+            return
+        end
+
+        ; if type_id == NODE_VARIABLE:
+        local.get $type_id
+        i32.const $NODE_VARIABLE
+        i32.eq
+        if NO_RETURN
+            ; symbolize_variable(node)
+            local.get $node
+            call $f_symbolize_variable
+            return
+        end
+
+        ; if type_id == NODE_RETURN:
+        local.get $type_id
+        i32.const $NODE_RETURN
+        i32.eq
+        if NO_RETURN
+            ; symbolize_return(node)
+            local.get $node
+            call $f_symbolize_return
+            return
+        end
+
+        ; if type_id == NODE_IF:
+        local.get $type_id
+        i32.const $NODE_IF
+        i32.eq
+        if NO_RETURN
+            ; symbolize_if(node)
+            local.get $node
+            call $f_symbolize_if
+            return
+        end
+
+        ; if type_id == NODE_WHILE:
+        local.get $type_id
+        i32.const $NODE_WHILE
+        i32.eq
+        if NO_RETURN
+            ; symbolize_while(node)
+            local.get $node
+            call $f_symbolize_while
+            return
+        end
+
+        ; symbolize_expression(node)
+        local.get $node
+        call $f_symbolize_expression
+    code_end
+
+    ; Functions, parameters and variables
+
+    ; Processes a function's parameters and body.
+    define_code i32 node ; symbolize_function
+        define_locals
+            i32 signature
+            i32 body
+
+        ; signature = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $signature
+
+        ; body = get_node_c(node)
+        local.get $node
+        call $f_get_node_c
+        local.set $body
+
+        ; if body == NULL_NODE:
+        local.get $body
+        i32.const $NULL_NODE
+        i32.eq
+        if NO_RETURN
+            ; return
+            return
+        end
+
+        ; current_function = get_bound_symbol(node)
+        i32.const $g_current_function
+        local.get $node
+        call $f_get_bound_symbol
+        i32.store $l_global $m_data uleb 0
+
+        ; enter_scope(node)
+        local.get $node
+        call $f_enter_scope
+
+        ; symbolize_parameters(get_node_b(signature))
+        local.get $signature
+        call $f_get_node_b
+        call $f_symbolize_parameters
+
+        ; symbolize_block(body, False)
+        local.get $body
+        i32.const sleb 0
+        call $f_symbolize_block
+
+        ; assign_local_indices(current_function)
+        i32.const $g_current_function
+        i32.load $l_global $m_data uleb 0
+        call $f_assign_local_indices
+
+        ; exit_scope()
+        call $f_exit_scope
+
+        ; current_function = NULL_SYMBOL
+        i32.const $g_current_function
+        i32.const $NULL_SYMBOL
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Registers the parameters contained in a function signature.
+    define_code i32 node ; symbolize_parameters
+        define_locals
+            i32 current
+
+        ; current = node
+        local.get $node
+        local.set $current
+
+        ; while current != NULL_NODE:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $current
+                i32.const $NULL_NODE
+                i32.ne
+                i32.eqz
+                br_if ^break_loop
+
+                ; symbolize_parameter(get_node_a(current))
+                local.get $current
+                call $f_get_node_a
+                call $f_symbolize_parameter
+
+                ; current = get_node_b(current)
+                local.get $current
+                call $f_get_node_b
+                local.set $current
+
+                br ^continue_loop
+            end
+        end
+    code_end
+
+    ; Registers an individual function parameter.
+    define_code i32 node ; symbolize_parameter
+        define_locals
+            i32 type_node
+            i32 name_token
+            i32 symbol
+
+        ; type_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $type_node
+
+        ; name_token = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $name_token
+
+        ; symbol = create_symbol(SYMBOL_PARAMETER, name_token, type_node, node, current_scope, INVALID_INDEX,
+        ; get_node_flags(node))
+        i32.const $SYMBOL_PARAMETER
+        local.get $name_token
+        local.get $type_node
+        local.get $node
+        i32.const $g_current_scope
+        i32.load $l_global $m_data uleb 0
+        i32.const $INVALID_INDEX
+        local.get $node
+        call $f_get_node_flags
+        call $f_create_symbol
+        local.set $symbol
+
+        ; bind_symbol(node, symbol)
+        local.get $node
+        local.get $symbol
+        call $f_bind_symbol
+    code_end
+
+    ; Registers or retrieves a variable and processes its initializer.
+    define_code i32 node ; symbolize_variable
+        define_locals
+            i32 type_node
+            i32 name_token
+            i32 initializer_node
+            i32 symbol
+
+        ; type_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $type_node
+
+        ; name_token = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $name_token
+
+        ; initializer_node = get_node_c(node)
+        local.get $node
+        call $f_get_node_c
+        local.set $initializer_node
+
+        ; symbol = get_bound_symbol(node)
+        local.get $node
+        call $f_get_bound_symbol
+        local.set $symbol
+
+        ; if symbol == NULL_SYMBOL:
+        local.get $symbol
+        i32.const $NULL_SYMBOL
+        i32.eq
+        if NO_RETURN
+            ; symbol = create_symbol(SYMBOL_LOCAL, name_token, type_node, node, current_scope, INVALID_INDEX,
+            ; get_node_flags(node))
+            i32.const $SYMBOL_LOCAL
+            local.get $name_token
+            local.get $type_node
+            local.get $node
+            i32.const $g_current_scope
+            i32.load $l_global $m_data uleb 0
+            i32.const $INVALID_INDEX
+            local.get $node
+            call $f_get_node_flags
+            call $f_create_symbol
+            local.set $symbol
+
+            ; bind_symbol(node, symbol)
+            local.get $node
+            local.get $symbol
+            call $f_bind_symbol
+        end
+
+        ; if initializer_node != NULL_NODE:
+        local.get $initializer_node
+        i32.const $NULL_NODE
+        i32.ne
+        if NO_RETURN
+            ; symbolize_expression(initializer_node)
+            local.get $initializer_node
+            call $f_symbolize_expression
+        end
+    code_end
+
+    ; Statements
+
+    ; Processes the expression contained within a return statement.
+    define_code i32 node ; symbolize_return
+        define_locals
+            i32 return_node
+
+        ; return_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $return_node
+
+        ; if return_node != NULL_NODE:
+        local.get $return_node
+        i32.const $NULL_NODE
+        i32.ne
+        if NO_RETURN
+            ; symbolize_expression(return_node)
+            local.get $return_node
+            call $f_symbolize_expression
+        end
+    code_end
+
+    ; Processes an if statement's condition and branches.
+    define_code i32 node ; symbolize_if
+        define_locals
+            i32 condition_node
+            i32 then_node
+            i32 else_node
+
+        ; condition_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $condition_node
+
+        ; then_node = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $then_node
+
+        ; else_node = get_node_c(node)
+        local.get $node
+        call $f_get_node_c
+        local.set $else_node
+
+        ; symbolize_expression(condition_node)
+        local.get $condition_node
+        call $f_symbolize_expression
+
+        ; symbolize_statement(then_node)
+        local.get $then_node
+        call $f_symbolize_statement
+
+        ; if else_node != NULL_NODE:
+        local.get $else_node
+        i32.const $NULL_NODE
+        i32.ne
+        if NO_RETURN
+            ; symbolize_statement(else_node)
+            local.get $else_node
+            call $f_symbolize_statement
+        end
+    code_end
+
+    ; Processes a while loop's condition and body.
+    define_code i32 node ; symbolize_while
+        define_locals
+            i32 condition_node
+            i32 body_node
+
+        ; condition_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $condition_node
+
+        ; body_node = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $body_node
+
+        ; symbolize_expression(condition_node)
+        local.get $condition_node
+        call $f_symbolize_expression
+
+        ; symbolize_statement(body_node)
+        local.get $body_node
+        call $f_symbolize_statement
+    code_end
+
+    ; Expressions
+
+    ; Traverses an expression and binds its identifier references.
+    define_code i32 node ; symbolize_expression
+        define_locals
+            i32 type_id
+
+        ; if node == NULL_NODE:
+        local.get $node
+        i32.const $NULL_NODE
+        i32.eq
+        if NO_RETURN
+            ; return
+            return
+        end
+
+        ; type_id = get_node_type(node)
+        local.get $node
+        call $f_get_node_type
+        local.set $type_id
+
+        ; if type_id == NODE_IDENTIFIER:
+        local.get $type_id
+        i32.const $NODE_IDENTIFIER
+        i32.eq
+        if NO_RETURN
+            ; symbolize_identifier(node)
+            local.get $node
+            call $f_symbolize_identifier
+            return
+        end
+
+        ; if type_id == NODE_BINARY:
+        local.get $type_id
+        i32.const $NODE_BINARY
+        i32.eq
+        if NO_RETURN
+            ; symbolize_binary(node)
+            local.get $node
+            call $f_symbolize_binary
+            return
+        end
+
+        ; if type_id == NODE_UNARY:
+        local.get $type_id
+        i32.const $NODE_UNARY
+        i32.eq
+        if NO_RETURN
+            ; symbolize_unary(node)
+            local.get $node
+            call $f_symbolize_unary
+            return
+        end
+
+        ; if type_id == NODE_ASSIGNMENT:
+        local.get $type_id
+        i32.const $NODE_ASSIGNMENT
+        i32.eq
+        if NO_RETURN
+            ; symbolize_assignment(node)
+            local.get $node
+            call $f_symbolize_assignment
+            return
+        end
+
+        ; if type_id == NODE_CALL:
+        local.get $type_id
+        i32.const $NODE_CALL
+        i32.eq
+        if NO_RETURN
+            ; symbolize_call(node)
+            local.get $node
+            call $f_symbolize_call
+            return
+        end
+
+        ; if type_id == NODE_INDEX:
+        local.get $type_id
+        i32.const $NODE_INDEX
+        i32.eq
+        if NO_RETURN
+            ; symbolize_index(node)
+            local.get $node
+            call $f_symbolize_index
+            return
+        end
+
+        ; if type_id == NODE_LITERAL:
+        local.get $type_id
+        i32.const $NODE_LITERAL
+        i32.eq
+        if NO_RETURN
+            return
+        end
+    code_end
+
+    ; Finds and binds the symbol referenced by an identifier.
+    define_code i32 node ; symbolize_identifier
+        define_locals
+            i32 name_token
+            i32 symbol
+
+        ; name_token = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $name_token
+
+        ; symbol = find_symbol(name_token)
+        local.get $name_token
+        call $f_find_symbol
+        local.set $symbol
+
+        ; if symbol == NULL_SYMBOL:
+        local.get $symbol
+        i32.const $NULL_SYMBOL
+        i32.eq
+        if NO_RETURN
+            ; runtime_error(s_undefined_symbol)
+            i32.const $s_undefined_symbol
+            call $f_runtime_error
+        end
+
+        ; bind_symbol(node, symbol)
+        local.get $node
+        local.get $symbol
+        call $f_bind_symbol
+    code_end
+
+    ; Processes the operands of a binary expression.
+    define_code i32 node ; symbolize_binary
+        define_locals
+            i32 left
+            i32 right
+
+        ; left = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $left
+
+        ; right = get_node_c(node)
+        local.get $node
+        call $f_get_node_c
+        local.set $right
+
+        ; symbolize_expression(left)
+        local.get $left
+        call $f_symbolize_expression
+
+        ; symbolize_expression(right)
+        local.get $right
+        call $f_symbolize_expression
+    code_end
+
+    ; Processes the operand of a unary expression.
+    define_code i32 node ; symbolize_unary
+        define_locals
+            i32 unary
+
+        ; unary = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $unary
+
+        ; symbolize_expression(unary)
+        local.get $unary
+        call $f_symbolize_expression
+    code_end
+
+    ; Processes the destination and value of an assignment.
+    define_code i32 node ; symbolize_assignment
+        define_locals
+            i32 destination_node
+            i32 value_node
+
+        ; destination_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $destination_node
+
+        ; value_node = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $value_node
+
+        ; symbolize_expression(destination_node)
+        local.get $destination_node
+        call $f_symbolize_expression
+
+        ; symbolize_expression(value_node)
+        local.get $value_node
+        call $f_symbolize_expression
+    code_end
+
+    ; Processes a function call's callee and arguments.
+    define_code i32 node ; symbolize_call
+        define_locals
+            i32 callee_node
+            i32 argument_list
+            i32 symbol
+
+        ; callee_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $callee_node
+
+        ; argument_list = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $argument_list
+
+        ; symbolize_expression(callee_node)
+        local.get $callee_node
+        call $f_symbolize_expression
+
+        ; symbolize_arguments(argument_list)
+        local.get $argument_list
+        call $f_symbolize_arguments
+
+        ; symbol = get_bound_symbol(callee_node)
+        local.get $callee_node
+        call $f_get_bound_symbol
+        local.set $symbol
+
+        ; bind_symbol(node, symbol)
+        local.get $node
+        local.get $symbol
+        call $f_bind_symbol
+    code_end
+
+    ; Processes the expressions contained within an argument list.
+    define_code i32 node ; symbolize_arguments
+        define_locals
+            i32 current
+
+        ; current = node
+        local.get $node
+        local.set $current
+
+        ; while current != NULL_NODE:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $current
+                i32.const $NULL_NODE
+                i32.ne
+                i32.eqz
+                br_if ^break_loop
+
+                ; symbolize_expression(get_node_a(current))
+                local.get $current
+                call $f_get_node_a
+                call $f_symbolize_expression
+
+                ; current = get_node_b(current)
+                local.get $current
+                call $f_get_node_b
+                local.set $current
+
+                br ^continue_loop
+            end
+        end
+    code_end
+
+    ; Processes the array and index expressions.
+    define_code i32 node ; symbolize_index
+        define_locals
+            i32 array_node
+            i32 index_node
+
+        ; array_node = get_node_a(node)
+        local.get $node
+        call $f_get_node_a
+        local.set $array_node
+
+        ; index_node = get_node_b(node)
+        local.get $node
+        call $f_get_node_b
+        local.set $index_node
+
+        ; symbolize_expression(array_node)
+        local.get $array_node
+        call $f_symbolize_expression
+
+        ; symbolize_expression(index_node)
+        local.get $index_node
+        call $f_symbolize_expression
+    code_end
+
+    ; WebAssembly index assignment
+
+    ; Assigns function indices with imported functions appearing first.
+    define_code none ; assign_function_indices
+        define_locals
+            i32 symbol_count
+            i32 index
+            i32 symbol
+
+        ; symbol_count = symbol_pointer // SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $SYMBOL_LENGTH
+        i32.div_u
+        local.set $symbol_count
+
+        ; index = 0
+        i32.const sleb 0
+        local.set $index
+
+        ; Imported functions come first.
+        ; symbol = 1
+        i32.const sleb 1
+        local.set $symbol
+
+        ; while symbol < symbol_count:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $symbol
+                local.get $symbol_count
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+                local.get $symbol
+                call $f_get_symbol_kind
+                i32.const $SYMBOL_FUNCTION
+                i32.eq
+                if NO_RETURN
+                    ; if get_symbol_flags(symbol) & FLAG_IMPORT:
+                    local.get $symbol
+                    call $f_get_symbol_flags
+                    i32.const $FLAG_IMPORT
+                    i32.and
+                    if NO_RETURN
+                        ; set_symbol_index(symbol, index)
+                        local.get $symbol
+                        local.get $index
+                        call $f_set_symbol_index
+
+                        ; index += 1
+                        local.get $index
+                        i32.const sleb 1
+                        i32.add
+                        local.set $index
+                    end
+                end
+
+                ; symbol += 1
+                local.get $symbol
+                i32.const sleb 1
+                i32.add
+                local.set $symbol
+
+                br ^continue_loop
+            end
+        end
+
+        ; import_count = index
+        i32.const $g_import_count
+        local.get $index
+        i32.store $l_global $m_data uleb 0
+
+        ; Defined functions follow the imports.
+        ; symbol = 1
+        i32.const sleb 1
+        local.set $symbol
+
+        ; while symbol < symbol_count:
+        block NO_RETURN @break_loop_2
+            loop NO_RETURN @continue_loop_2
+                local.get $symbol
+                local.get $symbol_count
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop_2
+
+                ; if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+                local.get $symbol
+                call $f_get_symbol_kind
+                i32.const $SYMBOL_FUNCTION
+                i32.eq
+                if NO_RETURN
+                    ; if not get_symbol_flags(symbol) & FLAG_IMPORT:
+                    local.get $symbol
+                    call $f_get_symbol_flags
+                    i32.const $FLAG_IMPORT
+                    i32.and
+                    i32.eqz
+                    if NO_RETURN
+                        ; set_symbol_index(symbol, index)
+                        local.get $symbol
+                        local.get $index
+                        call $f_set_symbol_index
+
+                        ; index += 1
+                        local.get $index
+                        i32.const sleb 1
+                        i32.add
+                        local.set $index
+                    end
+                end
+
+                ; symbol += 1
+                local.get $symbol
+                i32.const sleb 1
+                i32.add
+                local.set $symbol
+
+                br ^continue_loop_2
+            end
+        end
+
+        ; function_count = index - import_count
+        i32.const $g_function_count
+        local.get $index
+        i32.const $g_import_count
+        i32.load $l_global $m_data uleb 0
+        i32.sub
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Assigns WebAssembly global indices to global variables.
+    define_code none ; assign_global_indices
+        define_locals
+            i32 symbol_count
+            i32 symbol
+            i32 index
+
+        ; symbol_count = symbol_pointer // SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $SYMBOL_LENGTH
+        i32.div_u
+        local.set $symbol_count
+
+        ; symbol = 1
+        i32.const sleb 1
+        local.set $symbol
+
+        ; index = 0
+        i32.const sleb 0
+        local.set $index
+
+        ; while symbol < symbol_count:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $symbol
+                local.get $symbol_count
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; if get_symbol_kind(symbol) == SYMBOL_GLOBAL:
+                local.get $symbol
+                call $f_get_symbol_kind
+                i32.const $SYMBOL_GLOBAL
+                i32.eq
+                if NO_RETURN
+                    ; set_symbol_index(symbol, index)
+                    local.get $symbol
+                    local.get $index
+                    call $f_set_symbol_index
+
+                    ; index += 1
+                    local.get $index
+                    i32.const sleb 1
+                    i32.add
+                    local.set $index
+                end
+
+                ; symbol += 1
+                local.get $symbol
+                i32.const sleb 1
+                i32.add
+                local.set $symbol
+
+                br ^continue_loop
+            end
+        end
+
+        ; global_count = index
+        i32.const $g_global_count
+        local.get $index
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Determines whether a scope is contained within another scope.
+    define_code i32 scope i32 parent ; is_scope_within
+        define_locals none
+
+        ; while True:
+        loop NO_RETURN @continue_loop
+
+            ; if scope == parent:
+            local.get $scope
+            local.get $parent
+            i32.eq
+            if NO_RETURN
+                ; return True
+                i32.const sleb 1
+                return
+            end
+
+            ; if scope == GLOBAL_SCOPE:
+            local.get $scope
+            i32.const $GLOBAL_SCOPE
+            i32.eq
+            if NO_RETURN
+                ; return False
+                i32.const sleb 0
+                return
+            end
+
+            ; scope = get_scope_parent(scope)
+            local.get $scope
+            call $f_get_scope_parent
+            local.set $scope
+
+            br ^continue_loop
+        end
+        hex 00 ; unreachable: the loop returns or continues
+    code_end
+
+    ; Assigns local indices to a function's parameters and local variables.
+    define_code i32 function ; assign_local_indices
+        define_locals
+            i32 function_scope
+            i32 symbol_count
+            i32 symbol
+            i32 index
+            i32 kind
+            i32 scope
+
+        ; function_scope = get_symbol_declaration(function)
+        local.get $function
+        call $f_get_symbol_declaration
+        local.set $function_scope
+
+        ; symbol_count = symbol_pointer // SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $SYMBOL_LENGTH
+        i32.div_u
+        local.set $symbol_count
+
+        ; symbol = 1
+        i32.const sleb 1
+        local.set $symbol
+
+        ; index = 0
+        i32.const sleb 0
+        local.set $index
+
+        ; while symbol < symbol_count:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $symbol
+                local.get $symbol_count
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; kind = get_symbol_kind(symbol)
+                local.get $symbol
+                call $f_get_symbol_kind
+                local.set $kind
+
+                ; if kind == SYMBOL_PARAMETER or kind == SYMBOL_LOCAL:
+                local.get $kind
+                i32.const $SYMBOL_PARAMETER
+                i32.eq
+                local.get $kind
+                i32.const $SYMBOL_LOCAL
+                i32.eq
+                i32.or
+                if NO_RETURN
+                    ; scope = get_symbol_scope(symbol)
+                    local.get $symbol
+                    call $f_get_symbol_scope
+                    local.set $scope
+
+                    ; if is_scope_within(scope, function_scope):
+                    local.get $scope
+                    local.get $function_scope
+                    call $f_is_scope_within
+                    if NO_RETURN
+                        ; set_symbol_index(symbol, index)
+                        local.get $symbol
+                        local.get $index
+                        call $f_set_symbol_index
+
+                        ; index += 1
+                        local.get $index
+                        i32.const sleb 1
+                        i32.add
+                        local.set $index
+                    end
+                end
+
+                ; symbol += 1
+                local.get $symbol
+                i32.const sleb 1
+                i32.add
+                local.set $symbol
+
+                br ^continue_loop
+            end
+        end
+
+        ; local_count = index
+        i32.const $g_local_count
+        local.get $index
+        i32.store $l_global $m_data uleb 0
+    code_end
+
+    ; Symbol table diagnostics
+
+    ; Prints the contents of an individual symbol.
+    define_code i32 symbol ; print_symbol
+        define_locals
+            i32 kind
+            i32 flags
+            i32 name
+            i32 type_node
+            i32 declaration
+            i32 scope
+            i32 index
+
+        ; kind = get_symbol_kind(symbol)
+        local.get $symbol
+        call $f_get_symbol_kind
+        local.set $kind
+
+        ; flags = get_symbol_flags(symbol)
+        local.get $symbol
+        call $f_get_symbol_flags
+        local.set $flags
+
+        ; name = get_symbol_name(symbol)
+        local.get $symbol
+        call $f_get_symbol_name
+        local.set $name
+
+        ; type_node = get_symbol_type(symbol)
+        local.get $symbol
+        call $f_get_symbol_type
+        local.set $type_node
+
+        ; declaration = get_symbol_declaration(symbol)
+        local.get $symbol
+        call $f_get_symbol_declaration
+        local.set $declaration
+
+        ; scope = get_symbol_scope(symbol)
+        local.get $symbol
+        call $f_get_symbol_scope
+        local.set $scope
+
+        ; index = get_symbol_index(symbol)
+        local.get $symbol
+        call $f_get_symbol_index
+        local.set $index
+
+        ; print_string(s_print_symbol_s1)
+        i32.const $s_print_symbol_s1
+        call $f_print_string
+
+        ; print_i32(symbol)
+        local.get $symbol
+        call $f_print_i32
+
+        ; print_string(s_print_symbol_s2)
+        i32.const $s_print_symbol_s2
+        call $f_print_string
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s3)
+        i32.const $s_print_symbol_s3
+        call $f_print_string
+
+        ; print_i32(kind)
+        local.get $kind
+        call $f_print_i32
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s4)
+        i32.const $s_print_symbol_s4
+        call $f_print_string
+
+        ; print_i32(flags)
+        local.get $flags
+        call $f_print_i32
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s5)
+        i32.const $s_print_symbol_s5
+        call $f_print_string
+
+        ; print_token(name)
+        local.get $name
+        call $f_print_token
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s6)
+        i32.const $s_print_symbol_s6
+        call $f_print_string
+
+        ; print_i32(type_node)
+        local.get $type_node
+        call $f_print_i32
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s7)
+        i32.const $s_print_symbol_s7
+        call $f_print_string
+
+        ; print_i32(declaration)
+        local.get $declaration
+        call $f_print_i32
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s8)
+        i32.const $s_print_symbol_s8
+        call $f_print_string
+
+        ; print_i32(scope)
+        local.get $scope
+        call $f_print_i32
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; if index == INVALID_INDEX:
+        local.get $index
+        i32.const $INVALID_INDEX
+        i32.eq
+        if NO_RETURN
+            ; print_string(s_print_symbol_s9)
+            i32.const $s_print_symbol_s9
+            call $f_print_string
+        else
+            ; print_string(s_print_symbol_s10)
+            i32.const $s_print_symbol_s10
+            call $f_print_string
+
+            ; print_i32(index)
+            local.get $index
+            call $f_print_i32
+        end
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_s11)
+        i32.const $s_print_symbol_s11
+        call $f_print_string
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+    code_end
+
+    ; Prints all allocated symbols.
+    define_code none ; print_symbol_table
+        define_locals
+            i32 symbol_count
+            i32 symbol
+
+        ; symbol_count = symbol_pointer // SYMBOL_LENGTH
+        i32.const $g_symbol_pointer
+        i32.load $l_global $m_data uleb 0
+        i32.const $SYMBOL_LENGTH
+        i32.div_u
+        local.set $symbol_count
+
+        ; print_string(s_print_symbol_table_s1)
+        i32.const $s_print_symbol_table_s1
+        call $f_print_string
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; print_string(s_print_symbol_table_s2)
+        i32.const $s_print_symbol_table_s2
+        call $f_print_string
+
+        ; print_i32(symbol_count - 1)
+        local.get $symbol_count
+        i32.const sleb 1
+        i32.sub
+        call $f_print_i32
+
+        ; print_char(ord('\n'))
+        i32.const sleb 10 ; '\n'
+        call $f_print_char
+
+        ; symbol = 1
+        i32.const sleb 1
+        local.set $symbol
+
+        ; while symbol < symbol_count:
+        block NO_RETURN @break_loop
+            loop NO_RETURN @continue_loop
+                local.get $symbol
+                local.get $symbol_count
+                i32.lt_s
+                i32.eqz
+                br_if ^break_loop
+
+                ; print_symbol(symbol)
+                local.get $symbol
+                call $f_print_symbol
+
+                ; symbol += 1
+                local.get $symbol
+                i32.const sleb 1
+                i32.add
+                local.set $symbol
+
+                br ^continue_loop
+            end
+        end
+    code_end
+
     define_code none ; compile
         define_locals none
         hex 00 ; TODO: not implemented
@@ -8137,6 +10571,7 @@ SECTION SECTION_CODE
         define_locals none
         call $f_lex
         call $f_parse
+        call $f_symbolize
 
         ; Stop before opening the output file until code generation is available.
         i32.const $s_not_implemented
@@ -8326,7 +10761,7 @@ SECTION SECTION_DATA
     define_data active $s_directory STRING_NT "Expose a working directory with --dir . (guest name . or /)"
     define_data active $s_args_capacity STRING_NT "Command-line argument storage exceeds 32768 bytes"
     define_data active $s_io_error STRING_NT "File input/output operation failed"
-    define_data active $s_not_implemented STRING_NT "Symbol resolution and code generation are not implemented yet"
+    define_data active $s_not_implemented STRING_NT "Code generation is not implemented yet"
 
     define_data active $s_index_out_of_bounds STRING_NT "Index Out of Bounds."
     define_data active $s_expected_token_found_end_of_file STRING_NT "Expected token, found end of file."
@@ -8348,6 +10783,27 @@ SECTION SECTION_DATA
     define_data active $s_print_node_s7 STRING_NT ", c: "
     define_data active $s_print_node_s8 STRING_NT " }"
     define_data active $s_eof STRING_NT "EOF"
+
+    define_data active $s_undefined_symbol STRING_NT "Symbolizer error, undefined symbol."
+    define_data active $s_print_symbol_s1 STRING_NT "Symbol "
+    define_data active $s_print_symbol_s2 STRING_NT " {"
+    define_data active $s_print_symbol_s3 STRING_NT "    kind: "
+    define_data active $s_print_symbol_s4 STRING_NT "    flags: "
+    define_data active $s_print_symbol_s5 STRING_NT "    name: "
+    define_data active $s_print_symbol_s6 STRING_NT "    type: "
+    define_data active $s_print_symbol_s7 STRING_NT "    declaration: "
+    define_data active $s_print_symbol_s8 STRING_NT "    scope: "
+    define_data active $s_print_symbol_s9 STRING_NT "    index: INVALID"
+    define_data active $s_print_symbol_s10 STRING_NT "    index: "
+    define_data active $s_print_symbol_s11 STRING_NT "}"
+    define_data active $s_print_symbol_table_s1 STRING_NT "Symbol Table:"
+    define_data active $s_print_symbol_table_s2 STRING_NT "Symbol count:"
+
+    ; Buffer lengths in bytes and the first available symbol record.
+    define_data active $g_symbol_buffer_length DATA 4 uleb 0 uleb 0 uleb 16 uleb 0
+    define_data active $g_binding_buffer_length DATA 4 uleb 0 uleb 0 uleb 4 uleb 0
+    define_data active $g_scope_buffer_length DATA 4 uleb 0 uleb 0 uleb 4 uleb 0
+    define_data active $g_symbol_pointer DATA 4 uleb 24 uleb 0 uleb 0 uleb 0
 
     ; The first allocatable node starts after the reserved null node.
     define_data active $g_parser_pointer DATA 4 uleb 16 uleb 0 uleb 0 uleb 0

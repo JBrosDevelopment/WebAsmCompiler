@@ -1,4 +1,4 @@
-"""Compare the WAL lexer and parser directly against PythonTesting/Compiler.py.
+"""Compare the WAL lexer, parser and symbolizer against PythonTesting/Compiler.py.
 
 Run with Python, Node.js and Wasmtime on PATH. Extra exports are added only
 to a temporary test module.
@@ -12,6 +12,14 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Expected symbol IDs for identifier nodes in AST allocation order. Check the
+# actual declaration independently of the comparison with the Python reference.
+EXPECTED_BINDINGS = {
+    'int a; int b; int f() { return b; }': [2],
+    'int x; int f(int x) { { int x = 3; x++; } return x; }': [4, 3],
+    'int first() { return second(); } int second() { return first(); }': [2, 1],
+}
 
 
 def parser_inputs():
@@ -38,6 +46,31 @@ def parser_inputs():
             yield f'int x = a {first} b {second} c;'
     # A flat expression exhausts the AST memory without deep recursion.
     yield 'int x = ' + ' + '.join(['1'] * 32768) + ';'
+
+
+def symbolizer_inputs():
+    yield from [
+        '', 'int a;', *EXPECTED_BINDINGS,
+        'int a = b; int b = 3;', 'const int a = 5; export int b = a;',
+        'int f(int x) { return f(x); }', 'void f(); void g() { f(); }',
+        'int f() { return h(g()); } import int g(); import int h(int a);',
+        'import int a(); int x; export int f() { return a() + b(); } import int b();',
+        'int f(int x, int y) { int z = x + y; return z; }',
+        'void f(int a) { int b; { int c; { int d; d = b + c + a; } } }',
+        'void f() { { int i; i = 1; } { int i; i = 2; } }',
+        'int f(int a) { int b; return a; } int g(int b) { int a; return b; }',
+        'int a[4]; int f(int i) { a[i] = -i; return a[i]; }',
+        'int f(int i) { while (i) { if (i > 2) --i; else i = i - 1; } return i; }',
+        'int a; int b; int c; void f() { a = b = c; }',
+        'void f() { return; }', 'int a = missing;', 'int f() { return missing(); }',
+        'void f() { { int a; } a++; }', 'void f(int x) {} void g() { x++; }',
+        'int f(int x) { return y; int y; }', 'int a[2]; int f() { return a[bad]; }',
+        'int foo; int fool; int bar; int f() { return fool + bar + foo; }',
+    ]
+    for depth in range(1, 9):
+        yield 'int f(int n) {' + '{ int n = 1; ' * depth + 'n++; }' * depth + 'return n; }'
+    # Exercise symbol and token indices that occupy more than one byte.
+    yield ''.join(f'int value{i};' for i in range(260)) + 'int f() { return value259; }'
 
 
 def run(*args):
@@ -141,13 +174,22 @@ def main():
     lexer_cases = len(tests)
     for text in parser_inputs():
         case(text, 'parse')
+    parser_cases = len(tests) - lexer_cases
+    for text in symbolizer_inputs():
+        case(text, 'symbolize', identifiers=EXPECTED_BINDINGS.get(text))
+    symbol_state = ['symbol_pointer', 'current_scope', 'current_function',
+                    'function_count', 'import_count', 'global_count', 'local_count']
 
     output = []
     reference.print_string = lambda value: output.append(value.split('\0', 1)[0])
     reference.print_i32 = lambda value: output.append(str(value))
     reference.print_char = lambda value: output.append(chr(value & 255))
     for test in tests:
-        parsing = test['function'] == 'parse'
+        resolving = test['function'] == 'symbolize'
+        parsing = resolving or test['function'] == 'parse'
+        if resolving:
+            reference.binding_buffer[:] = [0] * reference.binding_buffer_length
+            reference.scope_buffer[:] = [0] * reference.scope_buffer_length
         if parsing:
             # Each source file starts in a fresh module. Clear old lookahead at EOF.
             reference.lexer_buffer[:reference.lexer_stack_pointer] = [0] * reference.lexer_stack_pointer
@@ -166,8 +208,12 @@ def main():
         try:
             if parsing:
                 reference.lex()
+            if resolving:
+                reference.parse()
             result = getattr(reference, test['function'])(*test['args'])
-            if parsing:
+            if resolving:
+                reference.print_symbol_table()
+            elif parsing:
                 reference.print_ast(reference.root_node)
         except SystemExit as error:
             status = error.code
@@ -181,6 +227,14 @@ def main():
         if parsing:
             test['expected'].update(index=reference.token_index, root=reference.root_node,
                                     ast=bytes(reference.parser_buffer[:reference.parser_pointer]).hex())
+        if resolving:
+            nodes = reference.parser_pointer // reference.NODE_LENGTH
+            test['expected'].update(
+                state={name: getattr(reference, name) for name in symbol_state},
+                symbols=bytes(reference.symbol_buffer[:reference.symbol_pointer]).hex(),
+                bindings=bytes(reference.binding_buffer[:nodes * reference.BINDING_LENGTH]).hex(),
+                scopes=bytes(reference.scope_buffer[:nodes * reference.SCOPE_LENGTH]).hex(),
+            )
 
     node_script = r'''
 const fs = require('node:fs'), assert = require('node:assert/strict');
@@ -212,14 +266,26 @@ const data = new DataView(instance.exports.memory.buffer);
 const source = new Uint8Array(instance.exports.test_source.buffer);
 const lexer = Buffer.from(instance.exports.test_lexer.buffer);
 const parser = Buffer.from(instance.exports.test_parser.buffer);
+const symbols = Buffer.from(instance.exports.test_symbols.buffer);
+const bindings = Buffer.from(instance.exports.test_binding.buffer);
+const scopes = Buffer.from(instance.exports.test_scope.buffer);
 const get = name => data.getUint32(payload.globals[name], true);
 const set = (name, value) => data.setUint32(payload.globals[name], value, true);
 for (const [name, value] of Object.entries(payload.tokens)) assert.equal(get(name), value, name);
 assert.equal(get('parser_pointer'), 16);
 assert.equal(get('parser_stack_length'), parser.length);
+assert.equal(get('symbol_pointer'), 24);
+assert.equal(get('symbol_buffer_length'), symbols.length);
+assert.equal(get('binding_buffer_length'), bindings.length);
+assert.equal(get('scope_buffer_length'), scopes.length);
 for (let i = 0; i < payload.tests.length; i++) {
     const test = payload.tests[i];
-    const parsing = test.function === 'parse';
+    const resolving = test.function === 'symbolize';
+    const parsing = resolving || test.function === 'parse';
+    if (resolving) {
+        bindings.fill(0);
+        scopes.fill(0);
+    }
     if (parsing) {
         lexer.fill(0, 0, get('lexer_stack_pointer'));
         set('token_index', 0);
@@ -237,14 +303,30 @@ for (let i = 0; i < payload.tests.length; i++) {
     let result = null, status = 0;
     try {
         if (parsing) instance.exports.test_lex();
+        if (resolving) instance.exports.test_parse();
         result = instance.exports['test_' + test.function](...test.args) ?? null;
-        if (parsing) instance.exports.test_print_ast(get('root_node'), 0);
+        if (resolving) instance.exports.test_print_symbol_table();
+        else if (parsing) instance.exports.test_print_ast(get('root_node'), 0);
     }
     catch (error) { if (error instanceof Exit) status = error.status; else throw error; }
     const actual = {result, status, stderr, pointer: get('lexer_stack_pointer'),
                     count: get('token_count'), bytes: lexer.subarray(0, get('lexer_stack_pointer')).toString('hex')};
     if (parsing) Object.assign(actual, {index: get('token_index'), root: get('root_node'),
         ast: parser.subarray(0, get('parser_pointer')).toString('hex')});
+    if (resolving) {
+        const nodeBytes = (get('parser_pointer') / 16) * 4;
+        actual.state = Object.fromEntries(payload.symbolState.map(name => [name, get(name)]));
+        actual.symbols = symbols.subarray(0, get('symbol_pointer')).toString('hex');
+        actual.bindings = bindings.subarray(0, nodeBytes).toString('hex');
+        actual.scopes = scopes.subarray(0, nodeBytes).toString('hex');
+        if (test.identifiers) {
+            const ids = [];
+            for (let node = 1; node * 16 < get('parser_pointer'); node++) {
+                if (parser[node * 16] === 12) ids.push(bindings.readUInt32LE(node * 4));
+            }
+            assert.deepEqual(ids, test.identifiers, Buffer.from(test.source).toString('ascii'));
+        }
+    }
     // WebAssembly i32 results are exposed as signed JS integers.
     if (typeof test.expected.result === 'number' || typeof test.expected.result === 'boolean')
         test.expected.result = Number(test.expected.result) | 0;
@@ -254,8 +336,8 @@ for (let i = 0; i < payload.tests.length; i++) {
         throw error;
     }
 }
-console.log('Matched Python for ' + payload.lexerCases + ' lexer cases and ' +
-    (payload.tests.length - payload.lexerCases) + ' parser cases, including AST bytes, debug output and diagnostics.');
+console.log('Matched Python for ' + payload.lexerCases + ' lexer, ' + payload.parserCases +
+    ' parser and ' + (payload.tests.length - payload.lexerCases - payload.parserCases) + ' symbolizer cases.');
 '''
     with tempfile.TemporaryDirectory(prefix='.lexer-test-', dir=ROOT) as directory:
         temporary = Path(directory)
@@ -268,13 +350,18 @@ console.log('Matched Python for ' + payload.lexerCases + ' lexer cases and ' +
                             for name in sorted({test['function'] for test in tests}))
         exports += '\n    define_export test_source MEMORY_KIND $m_source\n    define_export test_lexer MEMORY_KIND $m_lexer\n'
         exports += '    define_export test_parser MEMORY_KIND $m_parser\n    define_export test_print_ast FUNCTION_KIND $f_print_ast\n'
+        for name in ('symbols', 'binding', 'scope'):
+            exports += f'    define_export test_{name} MEMORY_KIND $m_{name}\n'
+        exports += '    define_export test_print_symbol_table FUNCTION_KIND $f_print_symbol_table\n'
         position = source.index('SECTION_END', source.index('SECTION SECTION_EXPORT'))
         instrumented = temporary / 'compiler.wal'
         instrumented.write_text(source[:position] + exports + source[position:])
         binary = temporary / 'compiler.wasm'
         run('wasmtime', 'run', '--dir', '.', relative(assembler), relative(instrumented), relative(binary))
         payload = temporary / 'cases.json'
-        payload.write_text(json.dumps(dict(globals=globals_map, tokens=token_values, tests=tests, lexerCases=lexer_cases)))
+        payload.write_text(json.dumps(dict(globals=globals_map, tokens=token_values, tests=tests,
+                                           lexerCases=lexer_cases, parserCases=parser_cases,
+                                           symbolState=symbol_state)))
         driver = temporary / 'compare.cjs'
         driver.write_text(node_script)
         print(run('node', str(driver), str(payload), str(binary)).decode(), end='')
