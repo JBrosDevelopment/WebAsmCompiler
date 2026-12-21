@@ -23,6 +23,11 @@ SECTION SECTION_MEMORY
 define_memory 1 1 2 memory_defined
 SECTION_END
 
+SECTION SECTION_GLOBAL
+COUNT i32 MUTABLE i32.const sleb 5 end
+define_global IMMUTABLE global2 f64 1.67
+SECTION_END
+
 SECTION SECTION_EXPORT
 ; define_export memory_defined MEMORY_KIND $m_memory_defined
 define_export main FUNCTION_KIND $f_main
@@ -40,6 +45,13 @@ SECTION SECTION_CODE
         call $f_pythagorean
         call $f_env_print_f64
         call $f_other
+
+
+        global.get uleb 0
+        call $f_env_print_i32
+
+        global.get $gl_global2
+        call $f_env_print_f64
     code_end
 
     define_code f64 a f64 b

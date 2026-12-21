@@ -58,9 +58,9 @@ STRING_LENGTH: int = 0 # global; includes the optional NUL byte
 # KIND 0 is a normal variable, KIND 1 is a control-flow label.
 SYMBOL_VARIABLE = 0
 SYMBOL_LABEL = 1
-symbol_names = list([0] * 1024 * 4) # global
+symbol_names = [0] * (64 * 1024 // 4) # 64 KiB of i32 slots
 symbol_names_stack_index: int = 0 # global
-symbol_values = list([0] * 1024 * 4) # global
+symbol_values = [0] * (64 * 1024 // 4) # 64 KiB of i32 slots
 symbol_values_stack_index: int = 0 # global
 
 LABEL_SCOPE = 0 # global
@@ -83,7 +83,7 @@ s_iuc_end = "`, valid characters (0-9).\n\0"
 s_iac_start = "Invalid ascii character `\0"
 s_iac_end = "`, Expected a single character with ascii value within 1-127.\n\0"
 s_ise_start = "Invalid SLEB 128 encoding `\0"
-s_ise_end = "`, valid characters are (0-9 and '-') and expected atleast 1 digit after '-'.\n\0"
+s_ise_end = "`, expected decimal digits with an optional leading minus sign, within the signed range of the target type.\n\0"
 s_ifpn_start = "Invalid Floating-Point number `\0"
 s_ifpn_end = "`, valid characters are (0-9, '-', and '.'), expects atleast 1 digit after sign if present, and number must not exceed exponent limit (i.e. 1.7976931348623157e+308).\n\0"
 s_sizilc_start = "Scope is zero invalid label call `\0"
@@ -102,6 +102,7 @@ s_ois_TYPE = "TYPE\0"
 s_ois_IMPORT = "IMPORT\0"
 s_ois_FUNCTION = "FUNCTION\0"
 s_ois_MEMORY = "MEMORY\0"
+s_ois_GLOBAL = "GLOBAL\0"
 s_ois_EXPORT = "EXPORT\0"
 s_ois_CODE = "CODE\0"
 s_ois_DATA = "DATA\0"
@@ -118,6 +119,7 @@ s_define_code_end = "`. Valid syntax is 'define_code <parameter1_type> <paramete
 s_define_locals_end = "`. Valid syntax is 'define_locals <local1_type> <local1_name> <locals...>' or 'define_locals none'\n\0"
 s_define_strings_end = "`. Syntax: define_strings <address> <name> <STRING/STRING_NT> <quoted text> ... end.\n\0"
 s_define_globals_end = "`. Syntax: define_globals <address> <i32/i64/f32/f64> <name> ... end (outside a function).\n\0"
+s_define_global_end = "`. Syntax: define_global <MUTABLE/IMMUTABLE> <NAME> <TYPE> <VALUE>\n\0"
 
 # runtime error strings
 s_output_limit = "Generated binary exceeds the output buffer capacity\0"
@@ -508,7 +510,13 @@ def error(index, value):
             print_char(memory[index_pointer])
             index_pointer += 1
         print_string(s_define_strings_end if value == 0x13 else s_define_globals_end)
-    if value > 0x14 or value < 0x01:
+    if value == 0x15:
+        print_string(s_idsuw_start)
+        while memory[index_pointer] != 0 and not isWhiteSpace(index_pointer):
+            print_char(memory[index_pointer])
+            index_pointer += 1
+        print_string(s_define_global_end)
+    if value > 0x15 or value < 0x01:
         print_i32(value)
         print_string(s_ecind_end)
 
@@ -523,6 +531,8 @@ def error(index, value):
         print_string(s_ois_FUNCTION)
     if CURRENT_SECTION == 0x05:
         print_string(s_ois_MEMORY)
+    if CURRENT_SECTION == 0x06:
+        print_string(s_ois_GLOBAL)
     if CURRENT_SECTION == 0x07:
         print_string(s_ois_EXPORT)
     if CURRENT_SECTION == 0x0A:
@@ -673,7 +683,7 @@ def writeFromUleb(index: int) -> int:
     writeByte(result)
     return index
 
-def writeFromSleb(index: int) -> int:
+def writeFromSleb(index: int, bits: int = 32) -> int:
     index = skipWhiteSpace(index)
     number_start = index
     negative = 0
@@ -693,13 +703,12 @@ def writeFromSleb(index: int) -> int:
             error(index, 0x08)
 
         number = number * 10 + char - ord('0')
+        if number > (1 << (bits - 1)) - 1 + negative:
+            error(number_start, 0x08 if CURRENT_SECTION == 6 else 0x04)
         index += 1
 
     if negative:
         number = -number
-
-    if number < -2147483648 or number > 2147483647:
-        error(number_start, 0x04)
 
     writeSignedByte(number)
     return index
@@ -1611,6 +1620,92 @@ def handle_defines_data(index: int) -> int:
     COUNT += 1
     return index
 
+def handle_defines_global(index: int) -> int:
+    global COUNT, symbol_names_stack_index
+    # define_global <MUTABLE/IMMUTABLE> <name> <type> <value>
+    # defines variable: $gl_name
+
+    if CURRENT_SECTION != 6 or WRITING_TO_FUNCTION:
+        error(index, 0x15)
+    index = skipWhiteSpace(index + 13)
+
+    # Parse mutability FIRST, but save it for later
+    mutability = 0
+    if equals7(index, ord('M'), ord('U'), ord('T'), ord('A'), ord('B'), ord('L'), ord('E')):
+        mutability = 0x01
+        index += 7
+    elif equals9(index, ord('I'), ord('M'), ord('M'), ord('U'), ord('T'), ord('A'), ord('B'), ord('L'), ord('E')):
+        mutability = 0x00
+        index += 9
+    else:
+        error(index, 0x15)
+
+    index = skipWhiteSpace(index)
+
+    # Parse name
+    name_start = index
+    name_length = 0
+    while memory[name_start + name_length] != 0 and not isWhiteSpace(name_start + name_length):
+        name_length += 1
+
+    if name_length == 0:
+        error(index, 0x15)
+
+    name_end = name_start + name_length
+    index = skipWhiteSpace(name_end)
+
+    add_variable_properties_from_defines(name_length + 3)
+
+    symbol_names[symbol_names_stack_index] = ord('g')
+    symbol_names[symbol_names_stack_index + 1] = ord('l')
+    symbol_names[symbol_names_stack_index + 2] = ord('_')
+    symbol_names_stack_index += 3
+
+    add_variable_properties_name_from_defines(name_end, name_start)
+    add_variable_value_from_defines(COUNT)
+
+    # Parse and write valtype FIRST, then determine const opcode
+    const_op = 0
+    if equals3(index, ord('i'), ord('3'), ord('2')):
+        writeSectionChar(0x7F)
+        const_op = 0x41
+    elif equals3(index, ord('i'), ord('6'), ord('4')):
+        writeSectionChar(0x7E)
+        const_op = 0x42
+    elif equals3(index, ord('f'), ord('3'), ord('2')):
+        writeSectionChar(0x7D)
+        const_op = 0x43
+    elif equals3(index, ord('f'), ord('6'), ord('4')):
+        writeSectionChar(0x7C)
+        const_op = 0x44
+    else:
+        error(index, 0x15)
+
+    index += 3
+
+    # Now write mutability (valtype -> mut order required by Wasm)
+    writeSectionChar(mutability)
+
+    index = skipWhiteSpace(index)
+
+    # Write init expression: <const_op> <encoded_value> 0x0B
+    writeSectionChar(const_op)
+    if memory[index] == 0:
+        error(index, 0x15)
+    if const_op == 0x41:
+        index = writeFromSleb(index)
+    elif const_op == 0x42:
+        index = writeFromSleb(index, 64)
+    elif const_op == 0x43:
+        index = writeFromFloat32(index)
+    else:
+        index = writeFromFloat64(index)
+
+    writeSectionChar(0x0B) # END
+
+    COUNT += 1
+    return index
+
 def handle_defines_code(index: int) -> int:
     global COUNT, WRITING_TO_FUNCTION, LABEL_SCOPE, LABEL_FIRST_SYMBOL_ID, FUNCTION_LAST_BYTES_OUT, LOCAL_VARIABLE_COUNT, FUNCTION_SYMBOL_NAMES_START, FUNCTION_SYMBOL_VALUES_START, FUNCTION_SYMBOL_ID_START
     # define_code f64 a f64 b
@@ -1633,7 +1728,7 @@ def handle_defines_code(index: int) -> int:
         return index + 4
     
     while memory[index] != 0:
-        index = skipWhiteSpace(index)
+        index = skipWhiteSpaceAndComments(index)
 
         if equals3(index, ord('i'), ord('3'), ord('2')):
             index = skipWhiteSpace(index + 3)
@@ -1845,6 +1940,13 @@ def parseCmd(index: int) -> int:
     if equals9(index, ord('l'), ord('o'), ord('c'), ord('a'), ord('l'), ord('.'), ord('t'), ord('e'), ord('e')):
         writeSectionChar(0x22)
         return index + 9
+    # global
+    if equals10(index, ord('g'), ord('l'), ord('o'), ord('b'), ord('a'), ord('l'), ord('.'), ord('g'), ord('e'), ord('t')):
+        writeSectionChar(0x23)
+        return index + 10
+    if equals10(index, ord('g'), ord('l'), ord('o'), ord('b'), ord('a'), ord('l'), ord('.'), ord('s'), ord('e'), ord('t')):
+        writeSectionChar(0x24)
+        return index + 10
     # type specific instructions
     if type != 10: 
         index += 4
@@ -2088,6 +2190,7 @@ def parseWord(index: int) -> int:
         return index + 7
     if equals11(index, ord('S'), ord('E'), ord('C'), ord('T'), ord('I'), ord('O'), ord('N'), ord('_'), ord('E'), ord('N'), ord('D')):
         writeSection(WRITING_TO_FUNCTION, CURRENT_SECTION, SECTION_BYTES_OUT - SECTION_LAST_BYTES_OUT, SECTION_LAST_BYTES_OUT)
+        CURRENT_SECTION = 0
         return index + 11
     if equals14(index, ord('S'), ord('E'), ord('C'), ord('T'), ord('I'), ord('O'), ord('N'), ord('_'), ord('H'), ord('E'), ord('A'), ord('D'), ord('E'), ord('R')):
         write_char(0x00)
@@ -2123,6 +2226,9 @@ def parseWord(index: int) -> int:
     if equals14(index, ord('S'), ord('E'), ord('C'), ord('T'), ord('I'), ord('O'), ord('N'), ord('_'), ord('C'), ord('U'), ord('S'), ord('T'), ord('O'), ord('M')):
         CURRENT_SECTION = 0x00
         return index + 14
+    if equals14(index, ord('S'), ord('E'), ord('C'), ord('T'), ord('I'), ord('O'), ord('N'), ord('_'), ord('G'), ord('L'), ord('O'), ord('B'), ord('A'), ord('L')):
+        CURRENT_SECTION = 0x06
+        return index + 14
     if equals8(index, ord('F'), ord('U'), ord('N'), ord('C'), ord('T'), ord('I'), ord('O'), ord('N')):
         writeSectionChar(0x60)
         return index + 8
@@ -2149,6 +2255,12 @@ def parseWord(index: int) -> int:
     if equals5(index, ord('C'), ord('O'), ord('U'), ord('N'), ord('T')):
         COUNT += 1
         return index + 5
+    if equals7(index, ord('M'), ord('U'), ord('T'), ord('A'), ord('B'), ord('L'), ord('E')):
+        writeSectionChar(1)
+        return index + 7
+    if equals9(index, ord('I'), ord('M'), ord('M'), ord('U'), ord('T'), ord('A'), ord('B'), ord('L'), ord('E')):
+        writeSectionChar(0)
+        return index + 9
     if equals11(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('t'), ord('y'), ord('p'), ord('e')):
         return handle_defines_type(index)
     if equals13(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('i'), ord('m'), ord('p'), ord('o'), ord('r'), ord('t')):
@@ -2161,6 +2273,8 @@ def parseWord(index: int) -> int:
         return handle_defines_memory(index)
     if equals11(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('d'), ord('a'), ord('t'), ord('a')):
         return handle_defines_data(index)
+    if equals13(index, ord('d'), ord('e'), ord('f'), ord('i'), ord('n'), ord('e'), ord('_'), ord('g'), ord('l'), ord('o'), ord('b'), ord('a'), ord('l')):
+        return handle_defines_global(index)
     if equals14(index, *map(ord, 'define_strings')):
         return handle_defines_strings(index)
     if equals14(index, *map(ord, 'define_globals')):

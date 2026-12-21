@@ -46,6 +46,7 @@ This Project is to folliow the evolution of the Computers from opcode to program
       - [assembler.1.1 - `define` directives](#assembler11---define-directives)
       - [assembler.1.2 - Updated assembler codebase](#assembler12---updated-assembler-codebase)
       - [assembler.1.3 - define\_strings keyword](#assembler13---define_strings-keyword)
+      - [assembler.1.4 - SECTION\_GLOBAL and `define_global`](#assembler14---section_global-and-define_global)
 - [Compiler](#compiler)
   - [Converting CWeb to WAL example](#converting-cweb-to-wal-example)
   - [Outlining CWeb Version 1](#outlining-cweb-version-1)
@@ -691,10 +692,10 @@ SECTION_END
   Example: `define_import env memory MEMORY_KIND 0 1` \
   Generated symbol: `$m_env_memory`.
 * `define_function <type index> <name>` \
-  Example: `define_function $t_void__void main -> $f_main.` \
+  Example: `define_function $t_void__void main` -> $f_main. \
   Function bodies must follow declaration order. 
 * `define_memory <flags> <min> [<max>] <name>` \
-  Example: `define_memory 1 1 2 working -> $m_working.` \
+  Example: `define_memory 1 1 2 working` -> $m_working \
   Flags 0: minimum only. Flags 1: minimum and maximum. \
   Sizes are 64 KiB pages; 0 <= min <= max <= 65536 when max is supplied. \
   Imported and defined memories are separate. Imported indices come first. \
@@ -706,7 +707,8 @@ SECTION_END
 * `define_code <type> <parameter name> [<type> <parameter name> ...]` \
   Follow with define_locals none, or: \
   `define_locals <type> <local name> [<type> <local name> ...]` \
-  Finish with code_end. It writes the function's final end opcode. \
+  Finish with code_end. Each local generates its own variable `$name`. \
+  It writes the function's final end opcode. \
   Use end only for nested blocks/loops/ifs inside a DEFINE body. \
   Locals follow parameters and preserve source order, including mixed types.
 * `define_data active <offset> STRING "text"`
@@ -715,6 +717,9 @@ SECTION_END
   `STRING_NT` includes a trailing null terminating zero. Active segments target memory 0. \
   For passive segments, use passive instead of active and OMIT the offset: \
   `define_data passive STRING "text"`
+* [*[Added in Assembler.1.4]*](#assembler14---section_global-and-define_global) `define_global <MUTABLE/IMMUTABLE> <NAME> <TYPE> <VALUE>` \
+  Example, `define_global MUTABLE count i32 0` \
+  Generated Symbol: `$gl_count`
 
 Example program using these features:
 ```
@@ -1398,6 +1403,47 @@ define_globals <starting_address>
 end
 ```
 
+#### assembler.1.4 - SECTION_GLOBAL and `define_global`
+
+Added the `SECTION_GLOBAL` section to the Web Assembler, as well as the `define_global` directive. The `define_global` directive defines variables with the `$gl_<NAME>` prefix. This update also implemented the changes made in Assembler.1.3 with the `define_strings` and `define_globals` directives into the codebase.
+
+The Global Section follows in Web Assembly follows this specification:
+
+```
+0x06 ; GLOBAL SECTION ID
+0x0E ; BYTE LENGTH (14 bytes)
+0x02 ; COUNT (2 globals)
+
+; Global 0: mutable i32 = 7
+0x7F ; i32
+0x01 ; MUTABLE
+0x41 ; i32.const
+0x07 ; 7
+0x0B ; END
+
+; Global 1: immutable f32 = 8.0
+0x7D ; f32
+0x00 ; IMMUTABLE
+0x43 ; f32.const
+0x00 0x00 0x00 0x41 ; 8.0 (IEEE 754 little-endian)
+0x0B ; END
+```
+
+To use `SECTION_GLOBAL`, use the following syntax (MUTABLE = 1, IMMUTABLE = 0):
+
+```
+SECTION SECTION_GLOBAL
+COUNT i32 MUTABLE i32.const sleb 7 end
+SECTION_END
+```
+
+To use `define_global` in this section, use the following syntax:
+
+```
+define_global <MUTABLE/IMMUTABLE> <NAME> <TYPE> <VALUE> ; creates variable $gl_<NAME>
+define_global MUTABLE count i32 0 ; creates variable $gl_count
+```
+
 # Compiler
 
 The Assembler is now "powerful" enough to start working on the compiler. I want the syntax for the compiler to compile to be C like. I want the language to be compilable by the GCC compiler into a C object file. Basically the vision is to have this language, I'll call it CWeb (`.cweb` file), to be able to be compiled into Web Assembly through this project and into an executable binary through gcc/clang/msvc. So basically CWeb is a subset of C. Not every C file can be compiled by a CWeb compiler, but every CWeb file can be compiled through a C compiler. Similarly to C++ being a superset of C, except CWeb is a subset and is a less powerful version of C.
@@ -1554,6 +1600,7 @@ I'm going to first before anything outline what is included in the first version
 | do-while loop | `do <block> while (<condition>)` | :white_check_mark: | :x: | will be added later |
 | for loops | `for (<initalizer>;<condition>;<update>) <block>` | :white_check_mark: | :x: | will be added later |
 | strings | `"<text>"` | :white_check_mark: | :white_check_mark: | |
+| switch statements | `switch (<selector>) {}` | :x: | :x: | might be added later... |
 
 ## Beginning Work
 
