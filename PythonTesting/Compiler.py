@@ -16,6 +16,7 @@ source_buffer = [] # global memory
 output_buffer = [] # global output buffer
 
 stack_length = 0 # global
+output_buffer_ptr = 0 # global
 
 # lexer { type_id: byte, length: byte, start: int }, taking up (1 + 1 + 4) = 6 bytes
 lexer_stack_pointer = 0
@@ -138,6 +139,10 @@ s_Invalid_codegen_output_section = "Invalid codegen output section.\0"
 s_codegen_buffers_out_of_memory = "Codegen Error, buffer out of memory.\0"
 s_invalid_memory_size = "Codegen Error, Invalid memory size.\0"
 s_invalid_symbol_access = "Codegen Error, Invalid symbol access.\0"
+s_missing_function_body = "Codegen Error, Missing Function Body.\0"
+s_invalid_constant_expression = "Codegen Error, Invalid Constant Expression.\0"
+s_division_by_zero = "Codegen Error, Division by zero.\0"
+s_invalid_floating_point_constant_evaluation = "Codegen Error, Invalid Floating Point Constant Expression.\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -2980,20 +2985,28 @@ def wal_define_function(symbol: int) -> None:
 
     emit_newline()
 
-    # Emits a global variable definition.
-def wal_define_global(symbol: int) -> None:
+# Emits a global variable definition with an initial value.
+def wal_define_global(symbol: int, value: int | float = 0) -> None:
     flags = get_symbol_flags(symbol)
     type_id = get_symbol_wasm_type(symbol)
 
     emit_string("define_global ")
+
     if flags & FLAG_CONST:
         emit_string("IMUTABLE ")
     else:
         emit_string("MUTABLE ")
 
+    emit_symbol_name(symbol)
+    emit_space()
     emit_type(type_id)
     emit_space()
-    emit_symbol_name(symbol)
+
+    if is_integer_type(type_id):
+        emit_integer(int(value))
+    elif is_floating_type(type_id):
+        emit_floating(float(value))
+
     emit_newline()
 
 # Emits a symbolic function reference.
@@ -3129,43 +3142,221 @@ def generate_symbol_set(symbol: int) -> None:
 
 # Initializes codegen and generates the complete WAL module.
 def codegen() -> None:
-    pass
+    global codegen_type_buffer_ptr, codegen_import_buffer_ptr, codegen_function_buffer_ptr, codegen_memory_buffer_ptr, codegen_global_buffer_ptr, codegen_export_buffer_ptr, codegen_code_buffer_ptr, codegen_data_buffer_ptr, codegen_custom_buffer_ptr, codegen_locals_buffer_ptr, output_buffer_ptr
+    global codegen_current_function, codegen_current_return_type, codegen_loop_depth
 
-# Traverses the root node and generates the program's declarations.
+    codegen_type_buffer_ptr = 0
+    codegen_import_buffer_ptr = 0
+    codegen_function_buffer_ptr = 0
+    codegen_memory_buffer_ptr = 0
+    codegen_global_buffer_ptr = 0
+    codegen_export_buffer_ptr = 0
+    codegen_code_buffer_ptr = 0
+    codegen_data_buffer_ptr = 0
+    codegen_custom_buffer_ptr = 0
+    codegen_locals_buffer_ptr = 0
+
+    output_buffer_ptr = 0
+
+    codegen_current_function = NULL_SYMBOL
+    codegen_current_return_type = TYPE_VOID
+    codegen_loop_depth = 0
+
+    set_output_section(0)
+
+    generate_program(root_node)
+
+    assemble_output()
+    write_output()
+
+# Generates all sections belonging to the program.
 def generate_program(node: int) -> None:
-    pass
+    generate_type_section()
+    generate_import_section()
+    generate_function_section()
+    generate_memory_section()
+    generate_global_section()
+    generate_export_section()
+    generate_code_section()
+    generate_data_section()
+
+# Determines whether two function signatures have equivalent types.
+def compare_signatures(signature_a: int, signature_b: int) -> bool:
+    return_a = get_wasm_type(get_node_a(signature_a))
+    return_b = get_wasm_type(get_node_a(signature_b))
+
+    if return_a != return_b:
+        return False
+
+    current_a = get_node_b(signature_a)
+    current_b = get_node_b(signature_b)
+
+    while current_a != NULL_NODE and current_b != NULL_NODE:
+        parameter_a = get_node_a(current_a)
+        parameter_b = get_node_a(current_b)
+
+        type_a = get_wasm_type(get_node_a(parameter_a))
+        type_b = get_wasm_type(get_node_a(parameter_b))
+
+        if type_a != type_b:
+            return False
+
+        current_a = get_node_b(current_a)
+        current_b = get_node_b(current_b)
+
+    return current_a == NULL_NODE and current_b == NULL_NODE
+
+# Determines whether a previous function has an equivalent signature.
+def is_duplicate_signature(symbol: int) -> bool:
+    signature = get_symbol_type(symbol)
+    current = 1
+
+    while current < symbol:
+        if get_symbol_kind(current) == SYMBOL_FUNCTION:
+            other_signature = get_symbol_type(current)
+
+            if compare_signatures(signature, other_signature):
+                return True
+
+        current += 1
+
+    return False
 
 # Generates the module's function type definitions.
 def generate_type_section() -> None:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    section_started = False
+
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            if not is_duplicate_signature(symbol):
+
+                if not section_started:
+                    wal_section_begin(SECTION_TYPE)
+                    section_started = True
+
+                wal_define_type(get_symbol_type(symbol))
+
+        symbol += 1
+
+    if section_started:
+        wal_section_end()
 
 # Generates the module's imported function definitions.
 def generate_import_section() -> None:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    section_started = False
+
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            if get_symbol_flags(symbol) & FLAG_IMPORT:
+
+                if not section_started:
+                    wal_section_begin(SECTION_IMPORT)
+                    section_started = True
+
+                wal_define_import(symbol)
+
+        symbol += 1
+
+    if section_started:
+        wal_section_end()
 
 # Generates the module's defined function entries.
 def generate_function_section() -> None:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    section_started = False
+
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            if not (get_symbol_flags(symbol) & FLAG_IMPORT):
+
+                if not section_started:
+                    wal_section_begin(SECTION_FUNCTION)
+                    section_started = True
+
+                wal_define_function(symbol)
+
+        symbol += 1
+
+    if section_started:
+        wal_section_end()
 
 # Generates the module's linear memory definitions.
 def generate_memory_section() -> None:
-    pass
+    wal_section_begin(SECTION_MEMORY)
+    wal_define_memory(1)
+    wal_section_end()
 
 # Generates the module's global variable definitions.
 def generate_global_section() -> None:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    section_started = False
+
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_GLOBAL:
+
+            if not section_started:
+                wal_section_begin(SECTION_GLOBAL)
+                section_started = True
+
+            generate_global(get_symbol_declaration(symbol))
+
+        symbol += 1
+
+    if section_started:
+        wal_section_end()
 
 # Generates the module's exported symbol definitions.
 def generate_export_section() -> None:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    section_started = False
+
+    while symbol < symbol_count:
+        if get_symbol_flags(symbol) & FLAG_EXPORT:
+
+            if not section_started:
+                wal_section_begin(SECTION_EXPORT)
+                section_started = True
+
+            wal_define_export(symbol)
+
+        symbol += 1
+
+    if section_started:
+        wal_section_end()
 
 # Generates the module's function bodies.
 def generate_code_section() -> None:
-    pass
+    symbol = 1
+    symbol_count = symbol_pointer // SYMBOL_LENGTH
+    section_started = False
+
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            if not (get_symbol_flags(symbol) & FLAG_IMPORT):
+
+                if not section_started:
+                    wal_section_begin(SECTION_CODE)
+                    section_started = True
+
+                declaration = get_symbol_declaration(symbol)
+
+                generate_function(declaration)
+
+        symbol += 1
+
+    if section_started:
+        wal_section_end()
 
 # Generates the module's initialized memory data.
 def generate_data_section() -> None:
-    pass
+    pass # leave empty until implement `generate_string_literal`
 
 # DECLARATION GENERATION ------------------------------------------------------
 
@@ -3173,33 +3364,171 @@ def generate_data_section() -> None:
 def generate_declaration(node: int) -> None:
     pass
 
-# Generates a function's code definition and body.
+# Generates the complete body of a function.
 def generate_function(node: int) -> None:
-    pass
+    global codegen_current_function, codegen_current_return_type, codegen_loop_depth
 
-# Generates a function's parameter and return type information.
-def generate_signature(node: int) -> None:
-    pass
+    symbol = get_bound_symbol(node)
+    body = get_node_c(node)
 
-# Generates the parameter types contained within a signature.
-def generate_parameters(node: int) -> None:
-    pass
+    codegen_current_function = symbol
+    codegen_current_return_type = get_function_return_type(symbol)
+    codegen_loop_depth = 0
 
-# Generates the type of an individual function parameter.
-def generate_parameter(node: int) -> None:
-    pass
+    wal_define_code(symbol)
+    wal_define_locals(symbol)
 
-# Generates the local declarations belonging to a function.
-def generate_locals(function: int) -> None:
-    pass
+    if body == NULL_NODE:
+        runtime_error(s_missing_function_body)
+
+    generate_block(body)
+
+    wal_code_end()
+
+    codegen_current_function = NULL_SYMBOL
+    codegen_current_return_type = TYPE_VOID
 
 # Generates a local variable's initialization.
 def generate_variable(node: int) -> None:
-    pass
+    symbol = get_bound_symbol(node)
+    initializer = get_node_c(node)
+
+    if initializer == NULL_NODE:
+        return
+
+    source_type = get_expression_type(initializer)
+    target_type = get_symbol_wasm_type(symbol)
+
+    generate_expression(initializer)
+    generate_conversion(source_type, target_type)
+    generate_symbol_set(symbol)
 
 # Generates a global variable and its initializer.
 def generate_global(node: int) -> None:
-    pass
+    symbol = get_bound_symbol(node)
+    initializer = get_node_c(node)
+    type_id = get_symbol_wasm_type(symbol)
+
+    if initializer == NULL_NODE:
+        wal_define_global(symbol, 0)
+
+    elif is_integer_type(type_id):
+        value = evaluate_constant_expression_int(initializer)
+        wal_define_global(symbol, value)
+    elif is_floating_type(type_id):
+        value = evaluate_constant_expression_float(initializer)
+        wal_define_global(symbol, value)
+    else:
+        runtime_error(s_unsupported_type)
+
+# THIS FUNCTION IS ONLY FOR PYTHON. ANY CALL TO THIS FUNCTION CAN BE REPLACED WITH `i32.div_s` IN WAL FILE
+def divide_integer(left: int, right: int) -> int:
+    if right == 0:
+        runtime_error(s_division_by_zero)
+    result = abs(left) // abs(right)
+    if (left < 0) != (right < 0):
+        return -result
+    return result
+
+# Evaluates an integer constant expression at compile time.
+def evaluate_constant_expression_int(node: int) -> int:
+    node_type = get_node_type(node)
+
+    if node_type == NODE_LITERAL:
+        token = get_node_a(node)
+        token_type = get_token_type(token)
+
+        if token_type == other_signed_integer:
+            return token_to_integer(token)
+        elif token_type == other_character_literal:
+            return token_to_character(token)
+        elif token_type == other_decimal:
+            return int(token_to_floating(token))
+    elif node_type == NODE_BINARY:
+        operator = get_token_type(get_node_a(node))
+
+        left = evaluate_constant_expression_int(get_node_b(node))
+        right = evaluate_constant_expression_int(get_node_c(node))
+
+        if operator == op_add:
+            return left + right
+        elif operator == op_sub:
+            return left - right
+        elif operator == op_mul:
+            return left * right
+        elif operator == op_div:
+            return divide_integer(left, right) # can use i32.div_s -- `divide_integer` is only for python implementation
+        elif operator == op_shl:
+            return left << right
+        elif operator == op_shr:
+            return left >> right
+        elif operator == op_bitwise_and:
+            return left & right
+        elif operator == op_bitwise_or:
+            return left | right
+        elif operator == op_bitwise_xor:
+            return left ^ right
+        elif operator == op_eq:
+            return int(left == right)
+        elif operator == op_lt:
+            return int(left < right)
+        elif operator == op_gt:
+            return int(left > right)
+        elif operator == op_lte:
+            return int(left <= right)
+        elif operator == op_gte:
+            return int(left >= right)
+    elif node_type == NODE_UNARY:
+        operator = get_token_type(get_node_a(node))
+        value = evaluate_constant_expression_int(get_node_b(node))
+        if operator == op_add:
+            return value
+        elif operator == op_sub:
+            return -value
+        elif operator == op_logical_not:
+            return int(value == 0)
+    runtime_error(s_invalid_constant_expression)
+    return 0
+
+# Evaluates a floating-point constant expression at compile time.
+def evaluate_constant_expression_float(node: int) -> float:
+    node_type = get_node_type(node)
+    if node_type == NODE_LITERAL:
+        token = get_node_a(node)
+        token_type = get_token_type(token)
+        if token_type == other_decimal:
+            return token_to_floating(token)
+        elif token_type == other_signed_integer:
+            return float(token_to_integer(token))
+        elif token_type == other_character_literal:
+            return float(token_to_character(token))
+    elif node_type == NODE_BINARY:
+        operator = get_token_type(get_node_a(node))
+
+        left = evaluate_constant_expression_float(get_node_b(node))
+        right = evaluate_constant_expression_float(get_node_c(node))
+        if operator == op_add:
+            return left + right
+        elif operator == op_sub:
+            return left - right
+        elif operator == op_mul:
+            return left * right
+        elif operator == op_div:
+            if right == 0.0:
+                runtime_error(s_division_by_zero)
+            return left / right
+        else:
+            runtime_error(s_invalid_floating_point_constant_evaluation)
+    elif node_type == NODE_UNARY:
+        operator = get_token_type(get_node_a(node))
+        value = evaluate_constant_expression_float(get_node_b(node))
+
+        if operator == op_add:
+            return value
+        elif operator == op_sub:
+            return -value
+    runtime_error(s_invalid_constant_expression)
+    return 0.0
 
 # STATEMENT GENERATION --------------------------------------------------------
 
