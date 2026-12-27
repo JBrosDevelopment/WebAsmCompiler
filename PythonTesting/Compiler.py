@@ -143,6 +143,9 @@ s_missing_function_body = "Codegen Error, Missing Function Body.\0"
 s_invalid_constant_expression = "Codegen Error, Invalid Constant Expression.\0"
 s_division_by_zero = "Codegen Error, Division by zero.\0"
 s_invalid_floating_point_constant_evaluation = "Codegen Error, Invalid Floating Point Constant Expression.\0"
+s_unexpected_return_value = "Codegen Error, Unexpected return value.\0"
+s_missing_return_value = "Codegen Error, Missing return value.\0"
+s_invalid_condition_type = "Codegen Error, Invalid condition type.\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -2707,8 +2710,8 @@ def wal_index_instruction(instruction: str, index: int) -> None:
     emit_newline()
 
 # Emits a structured control instruction with an optional label.
-def wal_control_instruction(instruction: str, type_id: int, label: int = 0, depth: int = 0) -> None:
-    emit_string(instruction) #                              label = 0 (none), label = 1 (break), label = 2 (continue)
+def wal_control_instruction(instruction: str, type_id: int, label: str = "", depth: int = 0) -> None:
+    emit_string(instruction)
     emit_space()
 
     if type_id == TYPE_VOID:
@@ -2716,12 +2719,9 @@ def wal_control_instruction(instruction: str, type_id: int, label: int = 0, dept
     else:
         emit_type(type_id)
 
-    if label == 1:
+    if len(label) > 0: # would be label == 0 in WAL
         emit_space()
-        wal_label_definition("break", depth)
-    if label == 2:
-        emit_space()
-        wal_label_definition("continue", depth)
+        wal_label_definition(label, depth)
 
     emit_newline()
 
@@ -2845,11 +2845,11 @@ def wal_label_reference(name: str, depth: int) -> None:
     emit_integer(depth)
 
 # Emits the beginning of a structured block.
-def wal_block(type_id: int = TYPE_VOID, label: int = 0, depth: int = 0) -> None:
+def wal_block(type_id: int = TYPE_VOID, label: str = 0, depth: int = 0) -> None:
     wal_control_instruction("block", type_id, label, depth)
 
 # Emits the beginning of a structured loop.
-def wal_loop(type_id: int = TYPE_VOID, label: int = 0, depth: int = 0) -> None:
+def wal_loop(type_id: int = TYPE_VOID, label: str = 0, depth: int = 0) -> None:
     wal_control_instruction("loop", type_id, label, depth)
 
 # Emits the beginning of a conditional block.
@@ -3534,31 +3534,117 @@ def evaluate_constant_expression_float(node: int) -> float:
 
 # Generates all statements contained within a block.
 def generate_block(node: int) -> None:
-    pass
+    current = get_node_a(node)
+
+    while current != NULL_NODE:
+        generate_statement(get_node_a(current))
+        current = get_node_b(current)
 
 # Determines and generates the specified statement.
 def generate_statement(node: int) -> None:
-    pass
+    if node == NULL_NODE:
+        return
+
+    type_id = get_node_type(node)
+
+    if type_id == NODE_BLOCK:
+        generate_block(node)
+    elif type_id == NODE_VARIABLE:
+        generate_variable(node)
+    elif type_id == NODE_IF:
+        generate_if(node)
+    elif type_id == NODE_WHILE:
+        generate_while(node)
+    elif type_id == NODE_RETURN:
+        generate_return(node)
+    else:
+        generate_expression_statement(node)
 
 # Generates an if statement and its optional else branch.
 def generate_if(node: int) -> None:
-    pass
+    condition = get_node_a(node)
+    then_branch = get_node_b(node)
+    else_branch = get_node_c(node)
+
+    generate_condition(condition)
+    wal_if(TYPE_VOID)
+    generate_statement(then_branch)
+
+    if else_branch != NULL_NODE:
+        wal_else()
+        generate_statement(else_branch)
+
+    wal_end()
 
 # Generates a while loop and its condition.
 def generate_while(node: int) -> None:
-    pass
+    global codegen_loop_depth
+
+    condition = get_node_a(node)
+    body = get_node_b(node)
+
+    codegen_loop_depth += 1
+
+    wal_block(TYPE_VOID, "break", codegen_loop_depth)
+    wal_loop(TYPE_VOID, "continue", codegen_loop_depth)
+
+    generate_condition(condition)
+    wal_instruction(TYPE_I32, "eqz")
+
+    wal_br_if("break", codegen_loop_depth)
+    generate_statement(body)
+    wal_br("continue", codegen_loop_depth)
+
+    wal_end()
+    wal_end()
+
+    codegen_loop_depth -= 1
 
 # Generates a function return statement.
 def generate_return(node: int) -> None:
-    pass
+    expression = get_node_a(node)
+    target_type = codegen_current_return_type
+
+    if expression == NULL_NODE:
+        if target_type != TYPE_VOID:
+            runtime_error(s_missing_return_value)
+    else:
+        if target_type == TYPE_VOID:
+            runtime_error(s_unexpected_return_value)
+
+        source_type = get_expression_type(expression)
+        generate_expression(expression)
+        generate_conversion(source_type, target_type)
+
+    wal_return()
 
 # Generates an expression statement and discards any resulting value.
 def generate_expression_statement(node: int) -> None:
-    pass
+    type_id = get_expression_type(node)
+    generate_expression(node)
+
+    if type_id != TYPE_VOID:
+        wal_drop()
 
 # Generates an expression normalized to a WebAssembly i32 condition.
 def generate_condition(node: int) -> None:
-    pass
+    type_id = get_expression_type(node)
+    generate_expression(node)
+
+    if type_id == TYPE_I32:
+        wal_instruction(TYPE_I32, "eqz")
+        wal_instruction(TYPE_I32, "eqz")
+    elif type_id == TYPE_I64:
+        wal_instruction(TYPE_I64, "eqz")
+        wal_instruction(TYPE_I32, "eqz")
+    elif type_id == TYPE_F32:
+        wal_const_floating(TYPE_F32, 0.0)
+        wal_instruction(TYPE_F32, "ne")
+    elif type_id == TYPE_F64:
+        wal_const_floating(TYPE_F64, 0.0)
+        wal_instruction(TYPE_F64, "ne")
+    else:
+        runtime_error(s_invalid_condition_type)
 
 # EXPRESSION GENERATION -------------------------------------------------------
 

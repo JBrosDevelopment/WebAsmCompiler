@@ -18,7 +18,7 @@ This project is talked about on my youtube channel [JBrosDevelopment](https://ww
 
 ## Updates
 
-I will update the [DEVLOG](./DEVLOG.md) as I progress through the project. Treat this almost as a blog of my progress.
+I will update the [DEVLOG](./Devlog/DEVLOG.md) as I progress through the project. Treat this almost as a blog of my progress.
 
 I also do have a [youtube channel](https://www.youtube.com/@JBrosDevelopment) and a [blog](https://jbrosdev.hashnode.dev), where I will be posting progress videos and blog posts about this project. 
 
@@ -42,7 +42,7 @@ After cloning this repository, to run the assembler you will need the following:
 Using Node.js, you can run the assembler using the following command:
 
 ```bash
-node Assembler/assemble.js <version (ie. 0.7)> <input file (wal)> <output file (wasm)>
+node Assembler/assemble.js <version (ie. 0.8)> <input file (wal)> <output file (wasm)>
 ```
 
 > Note when running the assembler with Node.js, versions 1.0+ of the assembler use WASI functions so Node.js will not work and Wasmtime is required.
@@ -50,7 +50,7 @@ node Assembler/assemble.js <version (ie. 0.7)> <input file (wal)> <output file (
 Using Wasmtime, you can run the assembler using the following command:
 
 ```bash
-wasmtime run --dir . Assembler/bin/assembler.<version (ie. 1.2)>.wal.wasm <input file (wal)> <output file (wasm)>
+wasmtime run --dir . Assembler/bin/assembler.<version (ie. 1.4)>.wal.wasm <input file (wal)> <output file (wasm)>
 ```
 
 > Note when running the assembler with Wasmtime, versions 1.0+ of the assembler use WASI functions so Wasmtime is required and Node.js will not work. 
