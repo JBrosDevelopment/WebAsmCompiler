@@ -50,7 +50,7 @@ node Assembler/assemble.js <version (ie. 0.8)> <input file (wal)> <output file (
 Using Wasmtime, you can run the assembler using the following command:
 
 ```bash
-wasmtime run --dir . Assembler/bin/assembler.<version (ie. 1.4)>.wal.wasm <input file (wal)> <output file (wasm)>
+wasmtime run --dir . Assembler/bin/assembler.<version (ie. 1.5)>.wal.wasm <input file (wal)> <output file (wasm)>
 ```
 
 > Note when running the assembler with Wasmtime, versions 1.0+ of the assembler use WASI functions so Wasmtime is required and Node.js will not work. 

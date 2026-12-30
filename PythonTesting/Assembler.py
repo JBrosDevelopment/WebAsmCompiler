@@ -1890,6 +1890,9 @@ def parseCmd(index: int) -> int:
         type_comparison = f64_comparison
 
     # control flow
+    if equals11(index, *map(ord, 'unreachable')):
+        writeSectionChar(0x00)
+        return index + 11
     if equals5(index, ord('b'), ord('l'), ord('o'), ord('c'), ord('k')):
         writeSectionChar(0x02)
         LABEL_SCOPE += 1
@@ -1947,6 +1950,10 @@ def parseCmd(index: int) -> int:
     if equals10(index, ord('g'), ord('l'), ord('o'), ord('b'), ord('a'), ord('l'), ord('.'), ord('s'), ord('e'), ord('t')):
         writeSectionChar(0x24)
         return index + 10
+    # The following uleb operand supplies the memory index.
+    if equals11(index, *map(ord, 'memory.size')):
+        writeSectionChar(0x3F)
+        return index + 11
     # type specific instructions
     if type != 10: 
         index += 4
@@ -1962,6 +1969,13 @@ def parseCmd(index: int) -> int:
                 return operand_index
             return index + 5
         #arithmetic
+        if type == 2 or type == 3:
+            if equals3(index, ord('d'), ord('i'), ord('v')):
+                writeSectionChar(type_arithmatic + 3)
+                return index + 3
+            if equals3(index, ord('n'), ord('e'), ord('g')):
+                writeSectionChar(type_arithmatic - 6)
+                return index + 3
         if equals3(index, ord('a'), ord('d'), ord('d')):
             writeSectionChar(type_arithmatic + 0)
             return index + 3

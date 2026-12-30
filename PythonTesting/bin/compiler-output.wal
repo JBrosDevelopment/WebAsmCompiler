@@ -1,0 +1,29 @@
+SECTION_HEADER
+
+SECTION SECTION_TYPE
+define_type FUNCTION void -> i32
+SECTION_END
+
+SECTION SECTION_FUNCTION
+define_function $t_void_i32 main
+SECTION_END
+
+SECTION SECTION_MEMORY
+define_memory 0 1 memory
+SECTION_END
+
+SECTION SECTION_EXPORT
+define_export main FUNCTION_KIND $f_main
+SECTION_END
+
+SECTION SECTION_CODE
+define_code none
+define_locals f64 a_0
+f64.const float64 5.0
+f64.const float64 2.0
+f64.div
+local.set $a_0
+code_end
+
+SECTION_END
+

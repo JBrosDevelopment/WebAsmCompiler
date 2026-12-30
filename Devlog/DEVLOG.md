@@ -47,6 +47,7 @@ This Project is to folliow the evolution of the Computers from opcode to program
       - [assembler.1.2 - Updated assembler codebase](#assembler12---updated-assembler-codebase)
       - [assembler.1.3 - define\_strings keyword](#assembler13---define_strings-keyword)
       - [assembler.1.4 - SECTION\_GLOBAL and `define_global`](#assembler14---section_global-and-define_global)
+      - [assembler.1.5 - Added Floating point and Memory keywords](#assembler15---added-floating-point-and-memory-keywords)
 - [Compiler](#compiler)
   - [Converting CWeb to WAL example](#converting-cweb-to-wal-example)
   - [Outlining CWeb Version 1](#outlining-cweb-version-1)
@@ -1443,6 +1444,17 @@ To use `define_global` in this section, use the following syntax:
 define_global <MUTABLE/IMMUTABLE> <NAME> <TYPE> <VALUE> ; creates variable $gl_<NAME>
 define_global MUTABLE count i32 0 ; creates variable $gl_count
 ```
+
+#### assembler.1.5 - Added Floating point and Memory keywords
+
+This is a small update that just adds the following keywords:
+
+- `f32.div`
+- `f64.div`
+- `f32.neg`
+- `f64.neg`
+- `memory.size`
+- `unreachable`
 
 # Compiler
 
