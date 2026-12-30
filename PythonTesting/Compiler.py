@@ -167,6 +167,8 @@ s_invalid_index_type = "Codegen Error, Invalid Index Type.\0"
 s_invalid_array_size = "Codegen Error, Invalid array size.\0"
 s_invalid_address = "Codegen Error, Invalid address expression.\0"
 s_symbol_not_addressable = "Codegen Error, Symbol not addressable.\0"
+s_break_outside_loop = "Codegen Error, Break Outside Loop.\0"
+s_continue_outside_loop = "Codegen Error, Continue Outside Loop.\0"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -892,6 +894,8 @@ NODE_CALL       = 16
 NODE_TYPE       = 17
 NODE_INDEX      = 18
 NODE_ARRAY      = 19
+NODE_BREAK = 20
+NODE_CONTINUE = 21
 
 # NODE STRUCTURE --------------------------------------------------------------
 # {
@@ -927,6 +931,8 @@ NODE_ARRAY      = 19
 # NODE_TYPE         type_token          unused              unused
 # NODE_INDEX        array_node          index_node          unused
 # NODE_ARRAY        element_type_node   size_node           unused
+# NODE_BREAK        break_token         unused              unused
+# NODE_CONTINUE     continue_token      unused              unused
 
 NODE_TYPE_OFFSET  = 0
 NODE_FLAGS_OFFSET = 1
@@ -1229,6 +1235,18 @@ def parse_block() -> int:
 
     return create_node(NODE_BLOCK, statements)
 
+# Parses a break statement.
+def parse_break() -> int:
+    expect_token(res_break)
+    expect_token(op_semicolon)
+    return create_node(NODE_BREAK)
+
+# Parses a continue statement.
+def parse_continue() -> int:
+    expect_token(res_continue)
+    expect_token(op_semicolon)
+    return create_node(NODE_CONTINUE)
+
 # Determines and parses the current statement.
 def parse_statement() -> int:
     if check_token(res_return):
@@ -1239,6 +1257,10 @@ def parse_statement() -> int:
         return parse_if()
     if check_token(res_while):
         return parse_while()
+    if check_token(res_break):
+        return parse_break()
+    if check_token(res_continue):
+        return parse_continue()
     if check_token(other_builtin_type) or check_token(res_const):
         flags = parse_modifiers()
         type_node = parse_type()
@@ -1372,7 +1394,7 @@ def parse_expression_statement() -> int:
 
 # Returns the precedence of a binary or assignment operator.
 def get_operator_precedence(type_id: int) -> int:
-    if type_id == op_assign:
+    if (type_id == op_assign or type_id == op_add_assign or type_id == op_sub_assign or type_id == op_mul_assign or type_id == op_div_assign):
         return PRECEDENCE_ASSIGNMENT
     if type_id == op_logical_or:
         return PRECEDENCE_LOGICAL_OR
@@ -1396,9 +1418,13 @@ def get_operator_precedence(type_id: int) -> int:
         return PRECEDENCE_MULTIPLICATIVE
     return PRECEDENCE_NONE
 
-# Checks whether an operator associates from right to left.
+# Determines whether an operator is an assignment operator.
+def is_assignment_operator(type_id: int) -> bool:
+    return type_id == op_assign or type_id == op_add_assign or type_id == op_sub_assign or type_id == op_mul_assign or type_id == op_div_assign
+
+# Determines whether an operator is right-associative.
 def is_right_associative(type_id: int) -> bool:
-    return type_id == op_assign
+    return is_assignment_operator(type_id)
 
 # Checks whether a token represents a unary operator.
 def is_unary_operator(type_id: int) -> bool:
@@ -1470,7 +1496,7 @@ def parse_postfix() -> int:
             node = parse_index(node)
         elif type_id == op_increment or type_id == op_decrement:
             operator_token = consume_token()
-            return create_node(NODE_UNARY, operator_token, node, FLAG_POSTFIX)
+            return create_node(NODE_UNARY, operator_token, node, flags=FLAG_POSTFIX)
         else:
             break
     return node
@@ -1659,6 +1685,10 @@ def print_ast(node: int, depth: int = 0) -> None:
     elif type_id == NODE_INDEX:
         print_ast(a, depth)
         print_ast(b, depth)
+    elif type_id == NODE_BREAK:
+        print("break")
+    elif type_id == NODE_CONTINUE:
+        print("continue")
 
 # -----------------------------------------------------------------------------
 # Symbolizer
@@ -2031,6 +2061,8 @@ def symbolize_statement(node: int) -> None:
         symbolize_if(node)
     elif type_id == NODE_WHILE:
         symbolize_while(node)
+    elif type_id == NODE_BREAK or type_id == NODE_CONTINUE:
+        return
     else:
         symbolize_expression(node)
 
@@ -2552,6 +2584,7 @@ def emit_hex_digit(value: int) -> None:
 
 # Emits a byte as two hexadecimal digits.
 def emit_hex_byte(value: int) -> None:
+    emit_string("hex ")
     emit_hex_digit((value >> 4) & 0x0F)
     emit_hex_digit(value & 0x0F)
 
@@ -2610,6 +2643,7 @@ def get_expression_type(node: int) -> int:
         right = get_node_c(node)
 
         if operator == op_eq or \
+           operator == op_neq or \
            operator == op_lt or \
            operator == op_gt or \
            operator == op_lte or \
@@ -3009,7 +3043,7 @@ def wal_type_reference(signature: int) -> None:
     emit_string("$t_")
 
     if current == NULL_NODE:
-        emit_string("void")
+        emit_string("void_")
     else:
         while current != NULL_NODE:
             parameter = get_node_a(current)
@@ -3052,7 +3086,7 @@ def wal_define_global(symbol: int, value: int | float = 0) -> None:
     emit_string("define_global ")
 
     if flags & FLAG_CONST:
-        emit_string("IMUTABLE ")
+        emit_string("IMMUTABLE ")
     else:
         emit_string("MUTABLE ")
 
@@ -3170,7 +3204,7 @@ def wal_define_locals(function: int) -> None:
         symbol += 1
 
     if codegen_has_arrays:
-        emit_string(" i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64")
+        emit_string(" i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64")
         found_local = True
 
     if codegen_frame_size:
@@ -3236,6 +3270,12 @@ def codegen() -> None:
     generate_program(root_node)
 
     assemble_output()
+    write_output()
+
+# Writes the completed WAL output to a file.
+def write_output() -> None:
+    with open(output_path, "wb") as file:
+        file.write(bytes(output_buffer[:output_buffer_ptr])) # python specific code
 
 # Generates all sections belonging to the program.
 def generate_program(node: int) -> None:
@@ -3578,6 +3618,9 @@ def evaluate_constant_expression_int(node: int) -> int:
             return left * right
         elif operator == op_div:
             return divide_integer(left, right, get_node_c(node)) # can use i32.div_s -- `divide_integer` is only for python implementation
+        elif operator == op_mod:
+            quotient = divide_integer(left, right, get_node_c(node))
+            return left - quotient * right
         elif operator == op_shl:
             return left << right
         elif operator == op_shr:
@@ -3590,6 +3633,8 @@ def evaluate_constant_expression_int(node: int) -> int:
             return left ^ right
         elif operator == op_eq:
             return int(left == right)
+        elif operator == op_neq:
+            return int(left != right)
         elif operator == op_lt:
             return int(left < right)
         elif operator == op_gt:
@@ -3679,8 +3724,24 @@ def generate_statement(node: int) -> None:
         generate_while(node)
     elif type_id == NODE_RETURN:
         generate_return(node)
+    elif type_id == NODE_BREAK:
+        generate_break(node)
+    elif type_id == NODE_CONTINUE:
+        generate_continue(node)
     else:
         generate_expression_statement(node)
+
+# Generates a break statement.
+def generate_break(node: int) -> None:
+    if codegen_loop_depth == 0:
+        codegen_error(node, s_break_outside_loop)
+    wal_br("break", codegen_loop_depth)
+
+# Generates a continue statement.
+def generate_continue(node: int) -> None:
+    if codegen_loop_depth == 0:
+        codegen_error(node, s_continue_outside_loop)
+    wal_br("continue", codegen_loop_depth)
 
 # Generates an if statement and its optional else branch.
 def generate_if(node: int) -> None:
@@ -3871,8 +3932,12 @@ def generate_binary_operator(node: int, type_id: int) -> None:
             wal_instruction(type_id, "div_s")
         else:
             wal_instruction(type_id, "div")
+    elif operator == op_mod and integer:
+        wal_instruction(type_id, "rem_s")
     elif operator == op_eq:
         wal_instruction(type_id, "eq")
+    elif operator == op_neq:
+        wal_instruction(type_id, "ne")
     elif operator == op_lt:
         if integer:
             wal_instruction(type_id, "lt_s")
@@ -3915,6 +3980,10 @@ def generate_unary(node: int) -> None:
     operand = get_node_b(node)
     type_id = get_expression_type(operand)
 
+    if operator == op_increment or operator == op_decrement:
+        generate_update(node, operand, operator, NULL_NODE)
+        return
+
     if operator == op_logical_not:
         generate_condition(operand)
         wal_instruction(TYPE_I32, "eqz")
@@ -3944,55 +4013,81 @@ def generate_unary_operator(node: int, type_id: int) -> None:
 
 # Generates an assignment expression while preserving its resulting value.
 def generate_assignment(node: int) -> None:
-    destination = get_node_a(node)
-    expression = get_node_b(node)
-    operator = get_token_type(get_node_c(node))
+    generate_update(node, get_node_a(node), get_token_type(get_node_c(node)), get_node_b(node))
 
-    if operator != op_assign:
-        codegen_error(node, s_invalid_operator)
-    if get_node_type(destination) == NODE_INDEX:
+# Evaluates the destination once and leaves the old or updated value on the stack.
+def generate_update(node: int, destination: int, operator: int, expression: int) -> None:
+    indexed = get_node_type(destination) == NODE_INDEX
+    if indexed:
         symbol = get_array_symbol(destination)
-        if get_symbol_flags(symbol) & FLAG_CONST:
-            codegen_error(destination, s_assignment_to_constant)
-
-        target_type = get_expression_type(destination)
-        source_type = get_expression_type(expression)
-        generate_index_address(destination)
-        generate_expression(expression)
-        generate_conversion(source_type, target_type, expression)
-        emit_string("local.tee $0_value_")
-        emit_type(target_type)
-        emit_newline()
-        wal_store(target_type, get_type_alignment(target_type), 0)
-        emit_string("local.get $0_value_")
-        emit_type(target_type)
-        emit_newline()
-        return
-
-    if get_node_type(destination) != NODE_IDENTIFIER:
+    elif get_node_type(destination) == NODE_IDENTIFIER:
+        symbol = get_bound_symbol(destination)
+    else:
         codegen_error(node, s_invalid_assignment)
 
-    symbol = get_bound_symbol(destination)
-    kind = get_symbol_kind(symbol)
-
-    if kind != SYMBOL_LOCAL and kind != SYMBOL_PARAMETER and kind != SYMBOL_GLOBAL:
+    if symbol == NULL_SYMBOL or get_symbol_kind(symbol) == SYMBOL_FUNCTION:
         codegen_error(destination, s_invalid_assignment)
     if get_symbol_flags(symbol) & FLAG_CONST:
         codegen_error(destination, s_assignment_to_constant)
 
-    source_type = get_expression_type(expression)
-    target_type = get_symbol_wasm_type(symbol)
+    target_type = get_expression_type(destination)
+    postfix = get_node_flags(node) & FLAG_POSTFIX
+    if indexed:
+        generate_index_address(destination)
+        if operator != op_assign:
+            wal_simple_instruction("local.tee $0_address")
+            wal_simple_instruction("local.get $0_address")
+            wal_load(target_type, get_type_alignment(target_type), 0)
+            if postfix:
+                emit_value_local("local.tee", target_type)
+    elif operator != op_assign:
+        if postfix:
+            generate_symbol_get(symbol)
+        generate_symbol_get(symbol)
 
-    generate_expression(expression)
-    generate_conversion(source_type, target_type, expression)
+    if operator == op_increment or operator == op_decrement:
+        if is_integer_type(target_type):
+            wal_const_integer(target_type, 1)
+        else:
+            wal_const_floating(target_type, 1.0)
+        if operator == op_increment:
+            wal_instruction(target_type, "add")
+        else:
+            wal_instruction(target_type, "sub")
+    elif operator == op_add_assign:
+        source_type = get_expression_type(expression)
+        common_type = get_common_type(target_type, source_type, node)
+        generate_conversion(target_type, common_type, destination)
+        generate_expression(expression)
+        generate_conversion(source_type, common_type, expression)
+        wal_instruction(common_type, "add")
+        generate_conversion(common_type, target_type, node)
+    elif operator == op_assign:
+        source_type = get_expression_type(expression)
+        generate_expression(expression)
+        generate_conversion(source_type, target_type, expression)
+    else:
+        codegen_error(node, s_invalid_operator)
 
-    if kind == SYMBOL_LOCAL or kind == SYMBOL_PARAMETER:
-        wal_local_tee(symbol)
-    elif kind == SYMBOL_GLOBAL:
+    if indexed:
+        if not postfix:
+            emit_value_local("local.tee", target_type)
+        wal_store(target_type, get_type_alignment(target_type), 0)
+        emit_value_local("local.get", target_type)
+    elif postfix:
+        generate_symbol_set(symbol)
+    elif get_symbol_kind(symbol) == SYMBOL_GLOBAL:
         wal_global_set(symbol)
         wal_global_get(symbol)
     else:
-        codegen_error(node, s_invalid_assignment)
+        wal_local_tee(symbol)
+
+# Emits an access to the temporary holding an indexed assignment result.
+def emit_value_local(instruction: str, type_id: int) -> None:
+    emit_string(instruction)
+    emit_string(" $0_value_")
+    emit_type(type_id)
+    emit_newline()
 
 # Generates a function call and its arguments.
 def generate_call(node: int) -> None:
@@ -4420,7 +4515,7 @@ def generate_string_literal(token: int) -> int:
     emit_integer(address)
     emit_string(" DATA ")
     emit_integer(size)
-    emit_string(" hex ")
+    emit_string(" ")
 
     index = 1
 

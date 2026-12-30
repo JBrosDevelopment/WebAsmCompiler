@@ -1,11 +1,15 @@
 SECTION_HEADER
 
 SECTION SECTION_TYPE
-define_type FUNCTION void -> i32
+define_type FUNCTION i32 -> void
+SECTION_END
+
+SECTION SECTION_IMPORT
+define_import env print_i32 FUNCTION_KIND $t_i32__void
 SECTION_END
 
 SECTION SECTION_FUNCTION
-define_function $t_void_i32 main
+define_function $t_i32__void fibonacci
 SECTION_END
 
 SECTION SECTION_MEMORY
@@ -13,16 +17,53 @@ define_memory 0 1 memory
 SECTION_END
 
 SECTION SECTION_EXPORT
-define_export main FUNCTION_KIND $f_main
+define_export fibonacci FUNCTION_KIND $f_fibonacci
 SECTION_END
 
 SECTION SECTION_CODE
-define_code none
-define_locals f64 a_0
-f64.const float64 5.0
-f64.const float64 2.0
-f64.div
-local.set $a_0
+define_code i32 count_0
+define_locals i32 a_1 i32 b_2 i32 i_3 i32 temp_4
+i32.const sleb 0
+local.set $a_1
+i32.const sleb 1
+local.set $b_2
+i32.const sleb 0
+local.set $i_3
+block NO_RETURN @break_s1
+loop NO_RETURN @continue_s1
+i32.const sleb 1
+i32.eqz
+i32.eqz
+i32.eqz
+br_if ^break_s1
+local.get $a_1
+call $f_env_print_i32
+local.get $a_1
+local.get $b_2
+i32.add
+local.set $temp_4
+local.get $b_2
+local.tee $a_1
+drop
+local.get $temp_4
+local.tee $b_2
+drop
+local.get $i_3
+i32.const sleb 1
+i32.add
+local.tee $i_3
+drop
+local.get $i_3
+local.get $count_0
+i32.ge_s
+i32.eqz
+i32.eqz
+if NO_RETURN
+br ^break_s1
+end
+br ^continue_s1
+end
+end
 code_end
 
 SECTION_END

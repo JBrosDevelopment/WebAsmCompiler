@@ -3,7 +3,7 @@ import { readFileSync } from "fs";
 // to run, 
 // node PythonTesting/bin/run_program_wasm.js
 
-const wasmBytes = readFileSync("./PythonTesting/bin/test_defines.wasm");
+const wasmBytes = readFileSync("./PythonTesting/bin/compiler-output.wal.wasm");
 
 const imports = {
     env: {
@@ -25,4 +25,4 @@ const imports = {
 const wasmModule = await WebAssembly.instantiate(wasmBytes, imports);
 const instance = wasmModule.instance;
 
-instance.exports.main();
+instance.exports.fibonacci(10);
