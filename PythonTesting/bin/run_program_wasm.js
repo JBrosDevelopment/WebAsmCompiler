@@ -25,4 +25,4 @@ const imports = {
 const wasmModule = await WebAssembly.instantiate(wasmBytes, imports);
 const instance = wasmModule.instance;
 
-instance.exports.fibonacci(10);
+instance.exports.test();

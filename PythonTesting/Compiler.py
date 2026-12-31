@@ -180,13 +180,23 @@ s_continue_outside_loop = "Codegen Error, Continue Outside Loop.\0"
 
 # 0.2 covers declaration checks, expression types, fixed array layout and globals.
 # 0.3 adds byte storage, strings, pointers, dynamic arrays and startup code.
-s_global_import = "Not implemented yet: global imports\0"
-s_global_export = "Not implemented yet: global exports\0"
+s_repeated_modifier = "Repeated declaration modifier.\0"
+s_invalid_modifier = "Invalid declaration modifiers.\0"
+s_duplicate = "Duplicate declaration in this scope.\0"
+s_void_object = "Variables and parameters cannot have type void.\0"
+s_prototype = "Conflicting function declaration.\0"
+s_global_array = "Cannot import or export an array as a scalar global.\0"
+s_import_initializer = "Imported globals cannot have an initializer.\0"
+s_self_initializer = "Variable reads itself in its initializer.\0"
+s_constant_cycle = "Circular constant initializer.\0"
+s_control_body = "A declaration in an if or while body requires braces.\0"
+s_return_path = "Non-void function can reach the end without returning.\0"
+s_shift_type = "Shift operands must be integers.\0"
+s_const_range = "Constant conversion outside the target integer range.\0"
 s_array_initializer = "Not implemented yet: array initialization\0"
 s_dynamic_array = "Not implemented yet: variable-length arrays\0"
 s_array_value = "Not implemented yet: array values and partial indexing\0"
 s_string_index = "Not implemented yet: string indexing\0"
-s_bitwise_not = "Not implemented yet: bitwise NOT\0"
 s_address_of = "Not implemented yet: address-of\0"
 s_dereference = "Not implemented yet: pointer dereference\0"
 s_pointer_type = "Not implemented yet: pointer declarators\0"
@@ -214,6 +224,13 @@ s_local_dot_set_ds_ = "local.set $"
 s_local_dot_tee_ds_ = "local.tee $"
 s_global_dot_get_ds_gl_ = "global.get $gl_"
 s_global_dot_set_ds_gl_ = "global.set $gl_"
+s_global_get = "global.get"
+s_global_set = "global.set"
+s_import_global = "COUNT uleb 3 str env "
+s_export_global = "COUNT "
+s_str_operand = " str "
+s_global_kind = " hex 03 "
+s_extend_i32_u = "extend_i32_u"
 s_call_ = "call "
 s_return = "return"
 s_drop = "drop"
@@ -1355,8 +1372,8 @@ def parse_declaration() -> int:
     return parse_variable(flags, type_node, name_token)
 
 def validate_modifier(flags: int, modifier: int, token: int) -> None:
-    # TODO for 0.2: Report repeated modifiers before combining their bits.
-    return
+    if flags & modifier:
+        codegen_token_error(token, s_repeated_modifier)
 
 # Parses declaration modifiers such as export, import and const.
 def parse_modifiers() -> int:
@@ -1491,10 +1508,17 @@ def parse_parameter() -> int:
     name_token = expect_token(other_identifier)
     return create_node(NODE_PARAMETER, type_node, name_token)
 
-def order_array_dimensions(type_node: int) -> None:
-    # TODO for 0.2: Reorder the size nodes in place. For int a[2][3], the outer count
-    # is 2 and the element is int[3]. The stride of a[i] must be 12 bytes.
-    return
+def order_array_dimensions(type_node: int) -> int:
+    # Reverse the wrappers so a[2][3] is two rows of three elements.
+    current = type_node
+    outer = NULL_NODE
+    while get_node_type(current) == NODE_ARRAY:
+        element = get_node_a(current)
+        set_node_a(current, outer)
+        outer = current
+        current = element
+    set_node_a(type_node, current)
+    return outer
 
 # Parses a variable declaration and its optional initializer.
 def parse_variable(flags: int, type_node: int, name_token: int) -> int:
@@ -1502,7 +1526,7 @@ def parse_variable(flags: int, type_node: int, name_token: int) -> int:
         type_node = parse_array(type_node)
 
     if get_node_type(type_node) == NODE_ARRAY:
-        order_array_dimensions(type_node)
+        type_node = order_array_dimensions(type_node)
 
     initializer = NULL_NODE
     if match_token(op_assign):
@@ -1883,6 +1907,7 @@ def print_ast(node: int, depth: int = 0) -> None:
 # CONSTANTS -------------------------------------------------------------------
 
 SYMBOL_MEMORY_OFFSET = 24
+SYMBOL_EVALUATING_OFFSET = 2
 SYMBOL_LENGTH = 28
 SCOPE_LENGTH = 4
 BINDING_LENGTH = 4
@@ -1901,14 +1926,16 @@ SYMBOL_PARAMETER = 4
 # {
 #     kind:             u8,
 #     flags:            u8,
-#     reserved:         u16,
+#     evaluating:       u8,
+#     reserved:         u8,
 #     name_token:       u32,
 #     type_node:        u32,
 #     declaration_node: u32,
 #     scope_node:       u32,
-#     target_index:     u32
+#     target_index:     u32,
+#     memory_offset:    u32
 # }
-# Total: 24 bytes
+# Total: 28 bytes
 
 # Symbol field offsets
 SYMBOL_KIND_OFFSET        = 0
@@ -1929,6 +1956,7 @@ current_function = NULL_SYMBOL
 function_count = 0
 import_count = 0
 global_count = 0
+import_global_count = 0
 local_count = 0
 
 # BINDING BUFFER ACCESS ---------------------------------------------------------
@@ -2014,8 +2042,7 @@ def create_symbol(kind: int, name_token: int, type_node: int, declaration_node: 
     symbol_buffer[address + SYMBOL_KIND_OFFSET] = kind
     symbol_buffer[address + SYMBOL_FLAGS_OFFSET] = flags
 
-    # Reserved
-    symbol_buffer[address + 2] = 0
+    symbol_buffer[address + SYMBOL_EVALUATING_OFFSET] = 0
     symbol_buffer[address + 3] = 0
 
     symbol_write_u32(address + SYMBOL_NAME_OFFSET, name_token)
@@ -2156,21 +2183,66 @@ def get_bound_symbol(node: int) -> int:
 # SYMBOLIZER: GENERAL ---------------------------------------------------------
 
 def validate_declaration(node: int, kind: int, scope: int) -> None:
-    # TODO for 0.2: Use find_symbol_in_scope to reject duplicates, including a local
-    # that redeclares a parameter. Allow shadowing inside a nested block.
-    # Check modifier combinations, void variables and all parameter types
-    # (including parameters of imports and prototypes, which have no scope).
-    return
+    flags = get_node_flags(node)
+    if flags & FLAG_IMPORT and flags & FLAG_EXPORT:
+        codegen_error(node, s_invalid_modifier)
+    if kind == SYMBOL_FUNCTION:
+        if flags & FLAG_CONST:
+            codegen_error(node, s_invalid_modifier)
+        # Prototypes and imports have no parameter scope.
+        parameters = get_node_b(get_node_b(node))
+        current = parameters
+        while current != NULL_NODE:
+            parameter = get_node_a(current)
+            if get_wasm_type(get_node_a(parameter)) == TYPE_VOID:
+                codegen_error(parameter, s_void_object)
+            earlier = parameters
+            while earlier != current:
+                if compare_tokens(get_node_b(get_node_a(earlier)), get_node_b(parameter)):
+                    codegen_error(parameter, s_duplicate)
+                earlier = get_node_b(earlier)
+            current = get_node_b(current)
+        return
+
+    if find_symbol_in_scope(get_node_b(node), scope) != NULL_SYMBOL:
+        codegen_error(node, s_duplicate)
+    if kind != SYMBOL_GLOBAL and flags & (FLAG_IMPORT | FLAG_EXPORT):
+        codegen_error(node, s_invalid_modifier)
+    type_node = get_node_a(node)
+    if get_node_type(type_node) == NODE_ARRAY and flags & (FLAG_IMPORT | FLAG_EXPORT):
+        codegen_error(node, s_global_array)
+    while get_node_type(type_node) == NODE_ARRAY:
+        type_node = get_node_a(type_node)
+    if get_wasm_type(type_node) == TYPE_VOID:
+        codegen_error(node, s_void_object)
 
 def match_function_declaration(node: int) -> int:
-    # TODO for 0.2: Compare a prior prototype with this signature and its modifiers.
-    # Reuse its symbol, point it at the definition and reject a second body.
-    # Return NULL_SYMBOL when a new function symbol must be created.
-    return NULL_SYMBOL
+    symbol = find_symbol_in_scope(get_node_a(node), GLOBAL_SCOPE)
+    if symbol == NULL_SYMBOL:
+        return NULL_SYMBOL
+    if get_symbol_kind(symbol) != SYMBOL_FUNCTION or get_node_flags(node) & FLAG_IMPORT:
+        codegen_error(node, s_duplicate)
+    validate_declaration(node, SYMBOL_FUNCTION, GLOBAL_SCOPE)
+    signature = get_node_b(node)
+    if get_symbol_flags(symbol) != get_node_flags(node) or not compare_signatures(get_symbol_type(symbol), signature):
+        codegen_error(node, s_prototype)
+    if get_node_c(node) != NULL_NODE:
+        if get_node_c(get_symbol_declaration(symbol)) != NULL_NODE:
+            codegen_error(node, s_duplicate)
+        # Use the definition's parameter names and bindings when emitting code.
+        address = get_symbol_address(symbol)
+        symbol_write_u32(address + SYMBOL_TYPE_OFFSET, signature)
+        symbol_write_u32(address + SYMBOL_DECLARATION_OFFSET, node)
+    return symbol
 
 def validate_function_definitions() -> None:
-    # TODO for 0.2: After collection, report non-imported prototypes left without a body.
-    return
+    symbol = 1
+    while symbol < symbol_pointer // SYMBOL_LENGTH:
+        if get_symbol_kind(symbol) == SYMBOL_FUNCTION and not (get_symbol_flags(symbol) & FLAG_IMPORT):
+            declaration = get_symbol_declaration(symbol)
+            if get_node_c(declaration) == NULL_NODE:
+                codegen_error(declaration, s_missing_function_body)
+        symbol += 1
 
 # Initializes the symbolizer and processes the program's AST.
 def symbolize() -> None:
@@ -2207,6 +2279,14 @@ def symbolize_program(node: int) -> None:
     current = declarations
     while current != NULL_NODE:
         symbolize_declaration(get_node_a(current))
+        current = get_node_b(current)
+
+    # Conditions can refer to globals whose initializers appear later.
+    current = declarations
+    while current != NULL_NODE:
+        declaration = get_node_a(current)
+        if get_node_type(declaration) == NODE_FUNCTION and get_node_c(declaration) != NULL_NODE:
+            validate_return_paths(declaration)
         current = get_node_b(current)
 
 # Registers a top-level function or global variable.
@@ -2276,19 +2356,105 @@ def symbolize_statement(node: int) -> None:
 
 # SYMBOLIZER: DECLARATIONS ----------------------------------------------------
 
+# Track the two ways to leave a statement that can reach the end of a function.
+FLOW_NEXT = 1
+FLOW_BREAK = 2
+
+def is_constant_condition(node: int) -> bool:
+    kind = get_node_type(node)
+    if kind == NODE_LITERAL:
+        return get_token_type(get_node_a(node)) != other_string_literal
+    if kind == NODE_IDENTIFIER:
+        symbol = get_bound_symbol(node)
+        if symbol == NULL_SYMBOL or not (get_symbol_flags(symbol) & FLAG_CONST):
+            return False
+        if get_symbol_flags(symbol) & FLAG_IMPORT or get_node_type(get_symbol_type(symbol)) == NODE_ARRAY:
+            return False
+        if get_node_c(get_symbol_declaration(symbol)) == NULL_NODE:
+            return False
+        initializer = enter_constant(node)
+        known = is_constant_condition(initializer)
+        leave_constant(node)
+        return known
+    if kind == NODE_UNARY:
+        operator = get_token_type(get_node_a(node))
+        if operator == op_sub or operator == op_add or operator == op_bitwise_not or operator == op_logical_not:
+            return is_constant_condition(get_node_b(node))
+    if kind == NODE_BINARY:
+        return is_constant_condition(get_node_b(node)) and is_constant_condition(get_node_c(node))
+    return False
+
+def known_condition(node: int) -> int:
+    # -1 means both branches are reachable.
+    if is_constant_condition(node):
+        return constant_truth(node)
+    return -1
+
+def statement_flow(node: int) -> int:
+    kind = get_node_type(node)
+    if kind == NODE_RETURN or kind == NODE_CONTINUE:
+        return 0
+    if kind == NODE_BREAK:
+        return FLOW_BREAK
+    if kind == NODE_BLOCK:
+        current = get_node_a(node)
+        flow = FLOW_NEXT
+        while current != NULL_NODE and flow & FLOW_NEXT:
+            flow = (flow & FLOW_BREAK) | statement_flow(get_node_a(current))
+            current = get_node_b(current)
+        return flow
+    if kind == NODE_IF:
+        truth = known_condition(get_node_a(node))
+        flow = 0
+        if truth != 0:
+            flow = statement_flow(get_node_b(node))
+        if truth != 1:
+            flow |= statement_flow(get_node_c(node))
+        return flow
+    if kind == NODE_WHILE:
+        # A break only exits the nearest loop.
+        if known_condition(get_node_a(node)) == 1 and not (statement_flow(get_node_b(node)) & FLOW_BREAK):
+            return 0
+    return FLOW_NEXT
+
 def validate_return_paths(function: int) -> None:
-    # TODO for 0.2: Check if control can reach the end of a non-void function.
-    # Account for both arms of an if and for loops with reachable breaks.
-    return
+    if get_wasm_type(get_node_a(get_node_b(function))) != TYPE_VOID:
+        if statement_flow(get_node_c(function)) & FLOW_NEXT:
+            codegen_error(function, s_return_path)
 
 def symbolize_array_dimensions(type_node: int) -> None:
-    # TODO for 0.2: Walk each NODE_ARRAY and bind its size expression in the current
-    # scope. Leave omitted dimensions for inference from the initializer.
-    return
+    while get_node_type(type_node) == NODE_ARRAY:
+        size = get_node_b(type_node)
+        if size != NULL_NODE:
+            symbolize_expression(size)
+        type_node = get_node_a(type_node)
+
+def check_initializer_reads(symbol: int, node: int) -> None:
+    kind = get_node_type(node)
+    if kind == NODE_IDENTIFIER:
+        if get_bound_symbol(node) == symbol:
+            codegen_error(node, s_self_initializer)
+    elif kind == NODE_BINARY:
+        check_initializer_reads(symbol, get_node_b(node))
+        check_initializer_reads(symbol, get_node_c(node))
+    elif kind == NODE_UNARY:
+        check_initializer_reads(symbol, get_node_b(node))
+    elif kind == NODE_INDEX or kind == NODE_ASSIGNMENT:
+        destination = get_node_a(node)
+        if kind == NODE_INDEX or get_node_type(destination) != NODE_IDENTIFIER or get_token_type(get_node_c(node)) != op_assign:
+            check_initializer_reads(symbol, destination)
+        check_initializer_reads(symbol, get_node_b(node))
+    elif kind == NODE_CALL:
+        check_initializer_reads(symbol, get_node_a(node))
+        current = get_node_b(node)
+        while current != NULL_NODE:
+            check_initializer_reads(symbol, get_node_a(current))
+            current = get_node_b(current)
 
 def validate_initializer(symbol: int, initializer: int) -> None:
-    # TODO for 0.2: Check the bound identifiers for reads of the variable being
-    # initialized. Check that imported globals have no initializer.
+    if get_symbol_flags(symbol) & FLAG_IMPORT:
+        codegen_error(get_symbol_declaration(symbol), s_import_initializer)
+    check_initializer_reads(symbol, initializer)
     # TODO for 0.3: For a string literal, distinguish a char array that owns its bytes
     # from a char pointer that holds the address of the literal.
     return
@@ -2308,8 +2474,6 @@ def symbolize_function(node: int) -> None:
 
     symbolize_parameters(get_node_b(signature))
     symbolize_block(body, False)
-    validate_return_paths(node)
-
     assign_local_indices(current_function)
     exit_scope()
 
@@ -2354,9 +2518,8 @@ def symbolize_variable(node: int) -> None:
 # SYMBOLIZER: STATEMENTS ------------------------------------------------------
 
 def validate_control_body(statement: int) -> None:
-    # TODO for 0.2: Reject declarations used directly as an if/else or while body.
-    # Requiring a block here keeps the declaration inside its own scope.
-    return
+    if get_node_type(statement) == NODE_VARIABLE:
+        codegen_error(statement, s_control_body)
 
 # Processes the expression contained within a return statement.
 def symbolize_return(node: int) -> None:
@@ -2507,7 +2670,7 @@ def assign_function_indices() -> None:
 
 # Assigns WebAssembly global indices to global variables.
 def assign_global_indices() -> None:
-    global global_count
+    global global_count, import_global_count
 
     symbol_count = symbol_pointer // SYMBOL_LENGTH
     symbol = 1
@@ -2520,9 +2683,10 @@ def assign_global_indices() -> None:
             index += 1
         symbol += 1
 
+    import_global_count = index
     symbol = 1
     while symbol < symbol_count:
-        if get_symbol_kind(symbol) == SYMBOL_GLOBAL and not (get_symbol_flags(symbol) & FLAG_IMPORT):
+        if get_symbol_kind(symbol) == SYMBOL_GLOBAL and not (get_symbol_flags(symbol) & FLAG_IMPORT) and get_symbol_storage(symbol) == STORAGE_GLOBAL:
             set_symbol_index(symbol, index)
             index += 1
 
@@ -2966,9 +3130,18 @@ def emit_hex_byte(value: int) -> None:
 
 # TYPE MANAGEMENT -------------------------------------------------------------
 
-def get_integer_literal_type(token: int) -> int:
-    # TODO for 0.2: Choose TYPE_I32 or TYPE_I64 by range, including signed minima.
+def get_integer_literal_type(token: int, negative: bool = False) -> int:
+    value = token_to_integer(token, negative)
+    if value < -2147483648 or value > 2147483647:
+        return TYPE_I64
     return TYPE_I32
+
+# The sign is a separate token. Do not parse the magnitude of INT64_MIN alone.
+def is_negative_integer_literal(node: int) -> bool:
+    operand = get_node_b(node)
+    return (get_token_type(get_node_a(node)) == op_sub and
+            get_node_type(operand) == NODE_LITERAL and
+            get_token_type(get_node_a(operand)) == other_unsigned_integer)
 
 def get_dereference_type(node: int) -> int:
     # TODO for 0.3: Resolve the pointed-to type and reject non-pointer operands.
@@ -3053,6 +3226,7 @@ def get_expression_type(node: int) -> int:
         right_type = get_expression_type(right)
 
         if operator == op_shl or operator == op_shr:
+            validate_shift_operands(node, left_type, right_type)
             return left_type
 
         return get_common_type(left_type, right_type, node)
@@ -3064,8 +3238,13 @@ def get_expression_type(node: int) -> int:
             return TYPE_I32
         if operator == op_mul:
             return get_dereference_type(node)
+        if is_negative_integer_literal(node):
+            return get_integer_literal_type(get_node_a(operand), True)
 
-        return get_expression_type(operand)
+        operand_type = get_expression_type(operand)
+        if operator == op_bitwise_not and not is_integer_type(operand_type):
+            codegen_error(node, s_invalid_operator)
+        return operand_type
     elif node_type == NODE_ASSIGNMENT:
         destination = get_node_a(node)
         return get_expression_type(destination)
@@ -3226,6 +3405,16 @@ def wal_const_integer(type_id: int, value: int) -> None:
     if not is_integer_type(type_id):
         runtime_error(s_unsupported_type)
 
+    # Assembler 1.5 accepts only signed 32-bit operands after sleb.
+    if type_id == TYPE_I64 and (value < -2147483648 or value > 2147483647):
+        wal_const_integer(TYPE_I64, value >> 32)
+        wal_const_integer(TYPE_I64, 32)
+        wal_instruction(TYPE_I64, s_shl)
+        wal_const_integer(TYPE_I32, signed_integer(value, TYPE_I32))
+        wal_instruction(TYPE_I64, s_extend_i32_u)
+        wal_instruction(TYPE_I64, s_or)
+        return
+
     emit_type(type_id)
     emit_string(s__dot_const_sleb_)
     emit_integer(value)
@@ -3277,12 +3466,18 @@ def wal_local_tee(symbol: int) -> None:
 
 # Emits an instruction to retrieve a global variable.
 def wal_global_get(symbol: int) -> None:
+    if import_global_count != 0:
+        wal_index_instruction(s_global_get, wasm_global_index(symbol))
+        return
     emit_string(s_global_dot_get_ds_gl_)
     emit_symbol_name(symbol)
     emit_newline()
 
 # Emits an instruction to store a global variable.
 def wal_global_set(symbol: int) -> None:
+    if import_global_count != 0:
+        wal_index_instruction(s_global_set, wasm_global_index(symbol))
+        return
     emit_string(s_global_dot_set_ds_gl_)
     emit_symbol_name(symbol)
     emit_newline()
@@ -3525,15 +3720,38 @@ def wal_define_export(symbol: int) -> None:
     else:
         codegen_error(get_symbol_declaration(symbol), s_unsupported_type)
 
+# Imported globals precede the optional stack pointer and all defined scalars.
+def wasm_global_index(symbol: int) -> int:
+    index = get_symbol_index(symbol)
+    if codegen_has_stack and not (get_symbol_flags(symbol) & FLAG_IMPORT):
+        index += 1
+    return index
+
+# Assembler 1.5 supports COUNT and raw fields, but has no GLOBAL_KIND.
+def wal_global_name(symbol: int) -> None:
+    emit_string(s_uleb_)
+    emit_integer(get_token_length(get_symbol_name(symbol)))
+    emit_string(s_str_operand)
+    emit_symbol_name(symbol)
+    emit_string(s_global_kind)
+
 def wal_define_global_import(symbol: int) -> None:
-    # TODO for 0.2: Emit a global import with the declared type and mutability. Use
-    # the same imported name in wal_global_get, wal_global_set and exports.
-    runtime_error(s_global_import)
+    emit_string(s_import_global)
+    wal_global_name(symbol)
+    emit_type(get_symbol_wasm_type(symbol))
+    emit_space()
+    if get_symbol_flags(symbol) & FLAG_CONST:
+        emit_string(s_IMMUTABLE_)
+    else:
+        emit_string(s_MUTABLE_)
+    emit_newline()
 
 def wal_define_global_export(symbol: int) -> None:
-    # TODO for 0.2: Export the global by its WAL reference. Distinguish a scalar
-    # global from an array stored in memory before writing the export.
-    runtime_error(s_global_export)
+    emit_string(s_export_global)
+    wal_global_name(symbol)
+    emit_string(s_uleb_)
+    emit_integer(wasm_global_index(symbol))
+    emit_newline()
 
 # Emits a linear memory definition.
 def wal_define_memory(minimum: int, maximum: int = -1, name: int = 0) -> None:
@@ -3927,7 +4145,10 @@ def generate_function(node: int) -> None:
         codegen_error(node, s_missing_function_body)
 
     if codegen_frame_size:
-        wal_simple_instruction(s_global_dot_get_ds_gl_0_stack)
+        if import_global_count:
+            wal_index_instruction(s_global_get, import_global_count)
+        else:
+            wal_simple_instruction(s_global_dot_get_ds_gl_0_stack)
         wal_simple_instruction(s_local_dot_set_ds_0_frame)
 
         # Trap before the frame can wrap around or extend beyond linear memory.
@@ -3952,7 +4173,7 @@ def generate_function(node: int) -> None:
         wal_frame_pointer_get()
         wal_const_integer(TYPE_I32, codegen_frame_size)
         wal_instruction(TYPE_I32, s_add)
-        wal_simple_instruction(s_global_dot_set_ds_gl_0_stack)
+        wal_set_stack()
 
     generate_block(body)
 
@@ -4034,9 +4255,9 @@ def generate_global(node: int) -> None:
             else:
                 integer = get_global_string_address(node)
         elif is_integer_type(type_id):
-            integer = evaluate_constant_expression_int(initializer)
+            integer = constant_integer_as(initializer, type_id)
         elif is_floating_type(type_id):
-            floating = evaluate_constant_expression_float(initializer)
+            floating = constant_float_as(initializer, type_id)
         else:
             codegen_error(node, s_unsupported_type)
 
@@ -4058,122 +4279,221 @@ def divide_integer(left: int, right: int, node: int) -> int:
         return -result
     return result
 
-# Evaluates an integer constant expression at compile time.
-def evaluate_constant_expression_int(node: int) -> int:
-    # TODO for 0.2: Fold by operand type before conversion. Match integer widths,
-    # overflow and shift masks. Short-circuit && and || and detect const cycles.
-    node_type = get_node_type(node)
+# Keep the low bits and interpret them as a signed Wasm integer.
+def signed_integer(value: int, type_id: int) -> int:
+    if type_id == TYPE_I32:
+        return (value & 0x7FFFFFFF) - (value & 0x80000000)
+    return (value & 0x7FFFFFFFFFFFFFFF) - (value & 0x8000000000000000)
 
+# Match f32.demote_f64, including ties to even and subnormal values.
+def round_float(value: float, type_id: int, node: int) -> float:
+    if value - value != 0.0:
+        codegen_error(node, s_invalid_floating_point_constant_evaluation)
+    if type_id == TYPE_F64 or value == 0.0:
+        return value
+    magnitude = copysign(value, 1.0)
+    step = 1.0
+    exponent = 0
+    while magnitude >= 2.0:
+        magnitude *= 0.5
+        step *= 2.0
+        exponent += 1
+    while magnitude < 1.0 and exponent > -126:
+        magnitude *= 2.0
+        step *= 0.5
+        exponent -= 1
+    scaled = magnitude * 8388608.0
+    bits = int(scaled)
+    fraction = scaled - bits
+    if fraction > 0.5 or (fraction == 0.5 and bits & 1):
+        bits += 1
+    if exponent > 127 or (exponent == 127 and bits == 16777216):
+        codegen_error(node, s_invalid_floating_point_constant_evaluation)
+    return copysign(step * (bits / 8388608.0), value)
+
+# Mark declarations on the evaluation stack to detect constant cycles.
+def enter_constant(node: int) -> int:
+    symbol = get_bound_symbol(node)
+    flags = get_symbol_flags(symbol)
+    initializer = get_node_c(get_symbol_declaration(symbol))
+    if not (flags & FLAG_CONST) or flags & FLAG_IMPORT or initializer == NULL_NODE:
+        codegen_error(node, s_invalid_constant_expression)
+    address = get_symbol_address(symbol) + SYMBOL_EVALUATING_OFFSET
+    if symbol_buffer[address]:
+        codegen_error(node, s_constant_cycle)
+    symbol_buffer[address] = 1
+    return initializer
+
+def leave_constant(node: int) -> None:
+    symbol_buffer[get_symbol_address(get_bound_symbol(node)) + SYMBOL_EVALUATING_OFFSET] = 0
+
+def constant_truth(node: int) -> int:
+    if is_floating_type(get_expression_type(node)):
+        return int(evaluate_constant_expression_float(node) != 0.0)
+    return int(evaluate_constant_expression_int(node) != 0)
+
+# Convert only after evaluating the expression at its own width.
+def constant_integer_as(node: int, target: int) -> int:
+    if is_floating_type(get_expression_type(node)):
+        value = evaluate_constant_expression_float(node)
+        # Check the truncation range before i32.trunc_f64_s or i64.trunc_f64_s.
+        if target == TYPE_I32 and (value <= -2147483649.0 or value >= 2147483648.0):
+            codegen_error(node, s_const_range)
+        if target == TYPE_I64 and (value < -9223372036854775808.0 or value >= 9223372036854775808.0):
+            codegen_error(node, s_const_range)
+        return int(value)
+    return signed_integer(evaluate_constant_expression_int(node), target)
+
+def constant_float_as(node: int, target: int) -> float:
+    return round_float(evaluate_constant_expression_float(node), target, node)
+
+def compare_float_constants(node: int, operator: int, type_id: int) -> int:
+    left = constant_float_as(get_node_b(node), type_id)
+    right = constant_float_as(get_node_c(node), type_id)
+    if operator == op_eq:
+        return int(left == right)
+    if operator == op_neq:
+        return int(left != right)
+    if operator == op_lt:
+        return int(left < right)
+    if operator == op_gt:
+        return int(left > right)
+    if operator == op_lte:
+        return int(left <= right)
+    if operator == op_gte:
+        return int(left >= right)
+    codegen_error(node, s_invalid_operator)
+    return 0
+
+def evaluate_constant_expression_int(node: int) -> int:
+    node_type = get_node_type(node)
+    type_id = get_expression_type(node)
+    if is_floating_type(type_id):
+        return constant_integer_as(node, TYPE_I64)
+    if node_type == NODE_IDENTIFIER:
+        initializer = enter_constant(node)
+        value = constant_integer_as(initializer, type_id)
+        leave_constant(node)
+        return value
     if node_type == NODE_LITERAL:
         token = get_node_a(node)
         token_type = get_token_type(token)
-
-        if token_type == other_signed_integer:
+        if token_type == other_signed_integer or token_type == other_unsigned_integer:
             return token_to_integer(token)
-        elif token_type == other_unsigned_integer:
-            return token_to_integer(token)
-        elif token_type == other_character_literal:
+        if token_type == other_character_literal:
             return token_to_character(token)
-        elif token_type == other_decimal:
-            return int(token_to_floating(token))
-    elif node_type == NODE_BINARY:
-        operator = get_token_type(get_node_a(node))
-
-        left = evaluate_constant_expression_int(get_node_b(node))
-        right = evaluate_constant_expression_int(get_node_c(node))
-
-        if operator == op_add:
-            return left + right
-        elif operator == op_sub:
-            return left - right
-        elif operator == op_mul:
-            return left * right
-        elif operator == op_div:
-            return divide_integer(left, right, get_node_c(node))
-        elif operator == op_mod:
-            quotient = divide_integer(left, right, get_node_c(node))
-            return left - quotient * right
-        elif operator == op_shl:
-            return left << right
-        elif operator == op_shr:
-            return left >> right
-        elif operator == op_bitwise_and:
-            return left & right
-        elif operator == op_bitwise_or:
-            return left | right
-        elif operator == op_bitwise_xor:
-            return left ^ right
-        elif operator == op_eq:
-            return int(left == right)
-        elif operator == op_neq:
-            return int(left != right)
-        elif operator == op_lt:
-            return int(left < right)
-        elif operator == op_gt:
-            return int(left > right)
-        elif operator == op_lte:
-            return int(left <= right)
-        elif operator == op_gte:
-            return int(left >= right)
     elif node_type == NODE_UNARY:
         operator = get_token_type(get_node_a(node))
         operand = get_node_b(node)
-        # The lexer separates the minus sign from the magnitude of INT64_MIN.
-        if operator == op_sub and get_node_type(operand) == NODE_LITERAL:
-            token = get_node_a(operand)
-            token_type = get_token_type(token)
-            if token_type == other_unsigned_integer:
-                return token_to_integer(token, True)
+        if is_negative_integer_literal(node):
+            return token_to_integer(get_node_a(operand), True)
+        if operator == op_logical_not:
+            return 1 - constant_truth(operand)
         value = evaluate_constant_expression_int(operand)
         if operator == op_add:
             return value
-        elif operator == op_sub:
-            return -value
-        elif operator == op_logical_not:
-            return int(value == 0)
+        if operator == op_sub:
+            return signed_integer(-value, type_id)
+        if operator == op_bitwise_not:
+            return signed_integer(~value, type_id)
+    elif node_type == NODE_BINARY:
+        operator = get_token_type(get_node_a(node))
+        a = get_node_b(node)
+        b = get_node_c(node)
+        if operator == op_logical_and:
+            if not constant_truth(a):
+                return 0
+            return constant_truth(b)
+        if operator == op_logical_or:
+            if constant_truth(a):
+                return 1
+            return constant_truth(b)
+
+        # Comparisons return i32, but the comparison itself uses the common type.
+        if operator == op_shl or operator == op_shr:
+            common = type_id
+        else:
+            common = get_common_type(get_expression_type(a), get_expression_type(b), node)
+        if is_floating_type(common):
+            return compare_float_constants(node, operator, common)
+
+        left = evaluate_constant_expression_int(a)
+        right = evaluate_constant_expression_int(b)
+        if operator == op_add:
+            return signed_integer(left + right, common)
+        if operator == op_sub:
+            return signed_integer(left - right, common)
+        if operator == op_mul:
+            return signed_integer(left * right, common)
+        if operator == op_div:
+            if common == TYPE_I32 and left == -2147483648 and right == -1:
+                codegen_error(node, s_invalid_constant_expression)
+            return divide_integer(left, right, b)
+        if operator == op_mod:
+            if right == -1:
+                return 0
+            return left - divide_integer(left, right, b) * right
+        if operator == op_shl or operator == op_shr:
+            right &= get_type_size(common) * 8 - 1
+            if operator == op_shl:
+                return signed_integer(left << right, common)
+            return left >> right
+        if operator == op_bitwise_and:
+            return left & right
+        if operator == op_bitwise_or:
+            return left | right
+        if operator == op_bitwise_xor:
+            return left ^ right
+        if operator == op_eq:
+            return int(left == right)
+        if operator == op_neq:
+            return int(left != right)
+        if operator == op_lt:
+            return int(left < right)
+        if operator == op_gt:
+            return int(left > right)
+        if operator == op_lte:
+            return int(left <= right)
+        if operator == op_gte:
+            return int(left >= right)
     codegen_error(node, s_invalid_constant_expression)
     return 0
 
-# Evaluates a floating-point constant expression at compile time.
 def evaluate_constant_expression_float(node: int) -> float:
-    # TODO for 0.2: Resolve named constants and evaluate integer subexpressions
-    # with the integer evaluator before converting their results to f64.
+    type_id = get_expression_type(node)
+    if is_integer_type(type_id):
+        return float(evaluate_constant_expression_int(node))
     node_type = get_node_type(node)
+    if node_type == NODE_IDENTIFIER:
+        initializer = enter_constant(node)
+        value = constant_float_as(initializer, type_id)
+        leave_constant(node)
+        return value
     if node_type == NODE_LITERAL:
-        token = get_node_a(node)
-        token_type = get_token_type(token)
-        if token_type == other_decimal:
-            return token_to_floating(token)
-        elif token_type == other_signed_integer:
-            return float(token_to_integer(token))
-        elif token_type == other_unsigned_integer:
-            return float(token_to_integer(token))
-        elif token_type == other_character_literal:
-            return float(token_to_character(token))
-    elif node_type == NODE_BINARY:
+        return token_to_floating(get_node_a(node))
+    if node_type == NODE_BINARY:
         operator = get_token_type(get_node_a(node))
-
-        left = evaluate_constant_expression_float(get_node_b(node))
-        right = evaluate_constant_expression_float(get_node_c(node))
+        left = constant_float_as(get_node_b(node), type_id)
+        right = constant_float_as(get_node_c(node), type_id)
         if operator == op_add:
-            return left + right
+            value = left + right
         elif operator == op_sub:
-            return left - right
+            value = left - right
         elif operator == op_mul:
-            return left * right
+            value = left * right
         elif operator == op_div:
             if right == 0.0:
                 codegen_error(get_node_c(node), s_division_by_zero)
-            return left / right
+            value = left / right
         else:
             codegen_error(node, s_invalid_floating_point_constant_evaluation)
-    elif node_type == NODE_UNARY:
+        return round_float(value, type_id, node)
+    if node_type == NODE_UNARY:
         operator = get_token_type(get_node_a(node))
         value = evaluate_constant_expression_float(get_node_b(node))
-
         if operator == op_add:
             return value
-        elif operator == op_sub:
+        if operator == op_sub:
             return -value
     codegen_error(node, s_invalid_constant_expression)
     return 0.0
@@ -4400,8 +4720,8 @@ def generate_binary(node: int) -> None:
     generate_binary_operator(node, common_type)
 
 def validate_shift_operands(node: int, left_type: int, right_type: int) -> None:
-    # TODO for 0.2: Require integer operands before converting the shift count.
-    return
+    if not is_integer_type(left_type) or not is_integer_type(right_type):
+        codegen_error(node, s_shift_type)
 
 # Generates the instruction associated with a binary operator.
 def generate_binary_operator(node: int, type_id: int) -> None:
@@ -4469,6 +4789,11 @@ def generate_unary(node: int) -> None:
     operator = get_token_type(get_node_a(node))
     operand = get_node_b(node)
 
+    if is_negative_integer_literal(node):
+        token = get_node_a(operand)
+        wal_const_integer(get_integer_literal_type(token, True), token_to_integer(token, True))
+        return
+
     if operator == op_bitwise_and:
         generate_address_of(operand)
         return
@@ -4502,9 +4827,10 @@ def generate_dereference(operand: int, type_id: int) -> None:
     runtime_error(s_dereference)
 
 def generate_bitwise_not(node: int, type_id: int) -> None:
-    # TODO for 0.2: Require an integer and XOR the value on the stack with all ones
-    # of the same width (i32 or i64).
-    runtime_error(s_bitwise_not)
+    if not is_integer_type(type_id):
+        codegen_error(node, s_invalid_operator)
+    wal_const_integer(type_id, -1)
+    wal_instruction(type_id, s_xor)
 
 # Generates the instructions associated with a unary operator.
 def generate_unary_operator(node: int, type_id: int) -> None:
@@ -4899,6 +5225,12 @@ def wal_frame_pointer_get() -> None:
 def wal_restore_frame() -> None:
     if codegen_frame_size:
         wal_frame_pointer_get()
+        wal_set_stack()
+
+def wal_set_stack() -> None:
+    if import_global_count:
+        wal_index_instruction(s_global_set, import_global_count)
+    else:
         wal_simple_instruction(s_global_dot_set_ds_gl_0_stack)
 
 # Generates the address of an assignable memory expression.

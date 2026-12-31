@@ -1,21 +1,106 @@
-// Fibonacci.cweb (C Web Assembly)
+// Compiler 0.2 Feature Test
 
-#define import extern
-#define export
+import void print_i32(int value);
 
-import void print_i32(int x);
+const int WIDTH = 3;
+const int HEIGHT = 2;
+const int SIZE = WIDTH * HEIGHT;
 
-export void fibonacci(int count) {
-    int a = 0;
-    int b = 1;
+export int counter = 0;
+export long large = 4294967296;
+
+const int mask = ~0;
+const int folded = 1.9 + 1.9;
+const int shifted = 1 << 33;
+const int overflow = 2147483647 + 1;
+const int logical = 1 || (1 / 0);
+const double division = 5 / 2;
+
+int grid[HEIGHT][WIDTH];
+
+int multiply(int a, int b);
+int absolute(int x);
+
+export void test() {
+    int local[HEIGHT][WIDTH];
+
+    grid[0][2] = 42;
+    grid[1][0] = 99;
+
+    print_i32(grid[0][2]);       // 42
+    print_i32(grid[1][0]);       // 99
+
+    local[0][2] = 10;
+    local[1][0] = 20;
+
+    print_i32(local[0][2]);      // 10
+    print_i32(local[1][0]);      // 20
+
+    print_i32(SIZE);             // 6
+    print_i32(mask);             // -1
+    print_i32(folded);           // 3
+    print_i32(shifted);          // 2
+    print_i32(overflow);         // -2147483648
+    print_i32(logical);          // 1
+    print_i32(division);         // 2
+
+    print_i32(~5);               // -6
+    print_i32(8 >> 2);           // 2
+    print_i32(-2147483648);      // -2147483648
+
+    print_i32(multiply(6, 7));   // 42
+    print_i32(absolute(-15));    // 15
+
+    long big = 4294967296;
+    print_i32(big >> 32);        // 1
+
+    int x = 10;
+    {
+        int x = 20;
+        print_i32(x);            // 20
+    }
+    print_i32(x);                // 10
+
     int i = 0;
+    while (i < SIZE) {
+        i++;
+        if (i == 3) continue;
+        counter++;
+    }
 
-    while (1) {
-        print_i32(a);
-        int temp = a + b;
-        a = b;
-        b = temp;
-        i += 1;
-        if (i >= count) break;
+    print_i32(counter);          // 5
+}
+
+int multiply(int a, int b) {
+    return a * b;
+}
+
+int absolute(int x) {
+    if (x < 0) {
+        return -x;
+    } else {
+        return x;
     }
 }
+
+// Uncomment individually to test compiler errors.
+
+// int duplicate;
+// int duplicate;
+
+// const const int repeated = 1;
+
+// void invalid;
+
+// int self = self;
+
+// int missing();
+
+// int badShift = 1 << 2.5;
+
+// int badReturn(int x) {
+//     if (x) return 1;
+// }
+
+// const int cycleA = cycleB;
+// const int cycleB = cycleA;

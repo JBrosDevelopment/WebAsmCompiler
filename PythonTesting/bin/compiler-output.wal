@@ -2,6 +2,10 @@ SECTION_HEADER
 
 SECTION SECTION_TYPE
 define_type FUNCTION i32 -> void
+define_type FUNCTION i32 i32 -> i32
+define_type FUNCTION i32 -> i32
+define_type FUNCTION void -> void
+define_type FUNCTION void -> i32
 SECTION_END
 
 SECTION SECTION_IMPORT
@@ -9,61 +13,296 @@ define_import env print_i32 FUNCTION_KIND $t_i32__void
 SECTION_END
 
 SECTION SECTION_FUNCTION
-define_function $t_i32__void fibonacci
+define_function $t_i32_i32__i32 multiply
+define_function $t_i32__i32 absolute
+define_function $t_void__void test
+define_function $t_void__i32 missing
 SECTION_END
 
 SECTION SECTION_MEMORY
 define_memory 0 1 memory
 SECTION_END
 
+SECTION SECTION_GLOBAL
+define_global MUTABLE 0_stack i32 24
+define_global IMMUTABLE WIDTH i32 3
+define_global IMMUTABLE HEIGHT i32 2
+define_global IMMUTABLE SIZE i32 6
+define_global MUTABLE counter i32 0
+define_global MUTABLE large i64 4294967296
+define_global IMMUTABLE mask i32 -1
+define_global IMMUTABLE folded i32 3
+define_global IMMUTABLE shifted i32 2
+define_global IMMUTABLE overflow i32 -2147483648
+define_global IMMUTABLE logical i32 1
+define_global IMMUTABLE division f64 2.0
+SECTION_END
+
 SECTION SECTION_EXPORT
-define_export fibonacci FUNCTION_KIND $f_fibonacci
+COUNT uleb 7 str counter hex 03 uleb 4
+COUNT uleb 5 str large hex 03 uleb 5
+define_export test FUNCTION_KIND $f_test
 SECTION_END
 
 SECTION SECTION_CODE
-define_code i32 count_0
-define_locals i32 a_1 i32 b_2 i32 i_3 i32 temp_4
+define_code i32 a_0 i32 b_1
+define_locals i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64
+local.get $a_0
+local.get $b_1
+i32.mul
+return
+unreachable
+code_end
+
+define_code i32 x_0
+define_locals i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64
+local.get $x_0
 i32.const sleb 0
-local.set $a_1
+i32.lt_s
+i32.eqz
+i32.eqz
+if NO_RETURN
+i32.const sleb 0
+local.get $x_0
+i32.sub
+return
+else
+local.get $x_0
+return
+end
+unreachable
+code_end
+
+define_code none
+define_locals i64 big_1 i32 x_2 i32 x_3 i32 i_4 i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64 i32 0_frame
+global.get $gl_0_stack
+local.set $0_frame
+local.get $0_frame
+i32.const sleb -24
+i32.ge_u
+if NO_RETURN
+unreachable
+end
+local.get $0_frame
+i32.const sleb 23
+i32.add
+i32.const sleb 16
+i32.shr_u
+memory.size uleb 0
+i32.ge_u
+if NO_RETURN
+unreachable
+end
+local.get $0_frame
+i32.const sleb 24
+i32.add
+global.set $gl_0_stack
+i32.const sleb 0
+i32.const sleb 0
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 2
+i32.const sleb 4
+i32.mul
+i32.add
+i32.const sleb 42
+local.tee $0_value_i32
+i32.store uleb 2 uleb 0
+local.get $0_value_i32
+drop
+i32.const sleb 0
 i32.const sleb 1
-local.set $b_2
+i32.const sleb 12
+i32.mul
+i32.add
 i32.const sleb 0
-local.set $i_3
+i32.const sleb 4
+i32.mul
+i32.add
+i32.const sleb 99
+local.tee $0_value_i32
+i32.store uleb 2 uleb 0
+local.get $0_value_i32
+drop
+i32.const sleb 0
+i32.const sleb 0
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 2
+i32.const sleb 4
+i32.mul
+i32.add
+i32.load uleb 2 uleb 0
+call $f_env_print_i32
+i32.const sleb 0
+i32.const sleb 1
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 0
+i32.const sleb 4
+i32.mul
+i32.add
+i32.load uleb 2 uleb 0
+call $f_env_print_i32
+local.get $0_frame
+i32.const sleb 0
+i32.add
+i32.const sleb 0
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 2
+i32.const sleb 4
+i32.mul
+i32.add
+i32.const sleb 10
+local.tee $0_value_i32
+i32.store uleb 2 uleb 0
+local.get $0_value_i32
+drop
+local.get $0_frame
+i32.const sleb 0
+i32.add
+i32.const sleb 1
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 0
+i32.const sleb 4
+i32.mul
+i32.add
+i32.const sleb 20
+local.tee $0_value_i32
+i32.store uleb 2 uleb 0
+local.get $0_value_i32
+drop
+local.get $0_frame
+i32.const sleb 0
+i32.add
+i32.const sleb 0
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 2
+i32.const sleb 4
+i32.mul
+i32.add
+i32.load uleb 2 uleb 0
+call $f_env_print_i32
+local.get $0_frame
+i32.const sleb 0
+i32.add
+i32.const sleb 1
+i32.const sleb 12
+i32.mul
+i32.add
+i32.const sleb 0
+i32.const sleb 4
+i32.mul
+i32.add
+i32.load uleb 2 uleb 0
+call $f_env_print_i32
+global.get $gl_SIZE
+call $f_env_print_i32
+global.get $gl_mask
+call $f_env_print_i32
+global.get $gl_folded
+call $f_env_print_i32
+global.get $gl_shifted
+call $f_env_print_i32
+global.get $gl_overflow
+call $f_env_print_i32
+global.get $gl_logical
+call $f_env_print_i32
+global.get $gl_division
+i32.trunc_f64_s
+call $f_env_print_i32
+i32.const sleb 5
+i32.const sleb -1
+i32.xor
+call $f_env_print_i32
+i32.const sleb 8
+i32.const sleb 2
+i32.shr_s
+call $f_env_print_i32
+i32.const sleb -2147483648
+call $f_env_print_i32
+i32.const sleb 6
+i32.const sleb 7
+call $f_multiply
+call $f_env_print_i32
+i32.const sleb -15
+call $f_absolute
+call $f_env_print_i32
+i64.const sleb 1
+i64.const sleb 32
+i64.shl
+i32.const sleb 0
+i64.extend_i32_u
+i64.or
+local.set $big_1
+local.get $big_1
+i32.const sleb 32
+i64.extend_i32_s
+i64.shr_s
+i32.wrap_i64
+call $f_env_print_i32
+i32.const sleb 10
+local.set $x_2
+i32.const sleb 20
+local.set $x_3
+local.get $x_3
+call $f_env_print_i32
+local.get $x_2
+call $f_env_print_i32
+i32.const sleb 0
+local.set $i_4
 block NO_RETURN @break_s1
 loop NO_RETURN @continue_s1
-i32.const sleb 1
+local.get $i_4
+global.get $gl_SIZE
+i32.lt_s
 i32.eqz
 i32.eqz
 i32.eqz
 br_if ^break_s1
-local.get $a_1
-call $f_env_print_i32
-local.get $a_1
-local.get $b_2
-i32.add
-local.set $temp_4
-local.get $b_2
-local.tee $a_1
-drop
-local.get $temp_4
-local.tee $b_2
-drop
-local.get $i_3
+local.get $i_4
+local.get $i_4
 i32.const sleb 1
 i32.add
-local.tee $i_3
+local.set $i_4
 drop
-local.get $i_3
-local.get $count_0
-i32.ge_s
+local.get $i_4
+i32.const sleb 3
+i32.eq
 i32.eqz
 i32.eqz
 if NO_RETURN
-br ^break_s1
+br ^continue_s1
 end
+global.get $gl_counter
+global.get $gl_counter
+i32.const sleb 1
+i32.add
+global.set $gl_counter
+drop
 br ^continue_s1
 end
 end
+global.get $gl_counter
+call $f_env_print_i32
+local.get $0_frame
+global.set $gl_0_stack
+code_end
+
+define_code none
+define_locals i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64
+i32.const sleb 0
+return
+unreachable
 code_end
 
 SECTION_END
