@@ -1,4 +1,5 @@
 import sys
+from math import copysign  # f64.copysign
 from pathlib import Path
 
 # -----------------------------------------------------------------------------
@@ -46,6 +47,12 @@ codegen_has_stack = False
 codegen_frame_size = 0
 codegen_largest_frame = 0
 codegen_stack_size = 0
+
+# Decimal scratch space. Each region holds the digits of one binary64 value.
+LOWER_DIGITS = 0
+VALUE_DIGITS = 1024
+UPPER_DIGITS = 2048
+scratch = [0] * 3072
 
 codegen_type_buffer_ptr = 0
 codegen_type_buffer_length = 1024 * 256 * 2
@@ -170,6 +177,23 @@ s_invalid_address = "Codegen Error, Invalid address expression.\0"
 s_symbol_not_addressable = "Codegen Error, Symbol not addressable.\0"
 s_break_outside_loop = "Codegen Error, Break Outside Loop.\0"
 s_continue_outside_loop = "Codegen Error, Continue Outside Loop.\0"
+
+# 0.2 covers declaration checks, expression types, fixed array layout and globals.
+# 0.3 adds byte storage, strings, pointers, dynamic arrays and startup code.
+s_global_import = "Not implemented yet: global imports\0"
+s_global_export = "Not implemented yet: global exports\0"
+s_array_initializer = "Not implemented yet: array initialization\0"
+s_dynamic_array = "Not implemented yet: variable-length arrays\0"
+s_array_value = "Not implemented yet: array values and partial indexing\0"
+s_string_index = "Not implemented yet: string indexing\0"
+s_bitwise_not = "Not implemented yet: bitwise NOT\0"
+s_address_of = "Not implemented yet: address-of\0"
+s_dereference = "Not implemented yet: pointer dereference\0"
+s_pointer_type = "Not implemented yet: pointer declarators\0"
+s_char_array = "Not implemented yet: char array initialization from a string\0"
+s_char_pointer = "Not implemented yet: char pointer initialization from a string\0"
+s_global_string = "Not implemented yet: global string initializers\0"
+s_runtime_initializer = "Not implemented yet: runtime global initializers\0"
 s_EOF = "EOF"
 s_break = "break"
 s_continue = "continue"
@@ -707,10 +731,14 @@ def isKeyword(index: int, length: int) -> int:
         return res_const
     return -1
 
+def is_char_type(index: int, length: int) -> bool:
+    # TODO for 0.3: Match the four bytes of "char" with equals4. Until enabled,
+    # leave char available as an identifier in the current language.
+    return False
+
 def isType(index: int, length: int) -> int:
-    # char, void, float, double, int, long
-    #if equals4(index, length, ord('c'), ord('h'), ord('a'), ord('r')):
-    #    return other_builtin_type
+    if is_char_type(index, length):
+        return other_builtin_type
     if equals4(index, length, ord('v'), ord('o'), ord('i'), ord('d')):
         return other_builtin_type
     if equals5(index, length, ord('f'), ord('l'), ord('o'), ord('a'), ord('t')):
@@ -971,8 +999,10 @@ def print_token(token: int) -> None:
 
     print_string(s_print_token_s5)
 
-    for i in range(length):
+    i = 0
+    while i < length:
         print_char(get_token_character(token, i))
+        i += 1
 
     print_string(s_print_token_s6)
 
@@ -1017,6 +1047,7 @@ NODE_INDEX      = 18
 NODE_ARRAY      = 19
 NODE_BREAK = 20
 NODE_CONTINUE = 21
+NODE_POINTER = 22
 
 # NODE STRUCTURE --------------------------------------------------------------
 # {
@@ -1052,6 +1083,7 @@ NODE_CONTINUE = 21
 # NODE_TYPE         type_token          unused              unused
 # NODE_INDEX        array_node          index_node          unused
 # NODE_ARRAY        element_type_node   size_node           unused
+# NODE_POINTER      pointee_type_node   unused              unused
 # NODE_BREAK        break_token         unused              unused
 # NODE_CONTINUE     continue_token      unused              unused
 
@@ -1067,6 +1099,7 @@ FLAG_CONST  = 1 << 0
 FLAG_EXPORT = 1 << 1
 FLAG_IMPORT = 1 << 2
 FLAG_POSTFIX = 1 << 3
+FLAG_CHAR = 1 << 4 # NODE_TYPE only. Preserve byte storage separately from Wasm i32.
 
 # Operator precedence
 PRECEDENCE_NONE           = -1
@@ -1181,14 +1214,14 @@ def expect_token(type_id: int) -> int:
 
 # Reads an unsigned 32-bit integer from parser_buffer.
 def parser_read_u32(address: int) -> int:
-    if address < 0 or address + 4 > len(parser_buffer):
+    if address < 0 or address + 4 > parser_stack_length:
         runtime_error(s_index_out_of_bounds)
 
     return (parser_buffer[address] | (parser_buffer[address + 1] << 8) | (parser_buffer[address + 2] << 16) | (parser_buffer[address + 3] << 24))
 
 # Writes an unsigned 32-bit integer into parser_buffer.
 def parser_write_u32(address: int, value: int) -> None:
-    if address < 0 or address + 4 > len(parser_buffer):
+    if address < 0 or address + 4 > parser_stack_length:
         runtime_error(s_index_out_of_bounds)
 
     parser_buffer[address] = value & 0xFF
@@ -1209,7 +1242,7 @@ def create_node(type_id: int, a: int = 0, b: int = 0, c: int = 0, flags: int = 0
 
     address = parser_pointer
 
-    if address + NODE_LENGTH > len(parser_buffer):
+    if address + NODE_LENGTH > parser_stack_length:
         runtime_error(s_index_out_of_bounds)
 
     parser_buffer[address + NODE_TYPE_OFFSET] = type_id
@@ -1321,26 +1354,44 @@ def parse_declaration() -> int:
 
     return parse_variable(flags, type_node, name_token)
 
+def validate_modifier(flags: int, modifier: int, token: int) -> None:
+    # TODO for 0.2: Report repeated modifiers before combining their bits.
+    return
+
 # Parses declaration modifiers such as export, import and const.
 def parse_modifiers() -> int:
     flags = 0
     while has_token():
-        if match_token(res_import):
-            flags |= FLAG_IMPORT
-        elif match_token(res_export):
-            flags |= FLAG_EXPORT
-        elif match_token(res_const):
-            flags |= FLAG_CONST
+        if check_token(res_import):
+            modifier = FLAG_IMPORT
+        elif check_token(res_export):
+            modifier = FLAG_EXPORT
+        elif check_token(res_const):
+            modifier = FLAG_CONST
         else:
             break
+        validate_modifier(flags, modifier, consume_token())
+        flags |= modifier
     return flags
 
 # Parses a type and returns its corresponding type node.
 def parse_type() -> int:
     if check_token(other_builtin_type):
         token = consume_token()
-        return create_node(NODE_TYPE, token)
+        flags = FLAG_NONE
+        if is_char_type(get_token_start(token), get_token_length(token)):
+            flags |= FLAG_CHAR
+        type_node = create_node(NODE_TYPE, token, flags=flags)
+        if check_token(op_mul):
+            return parse_pointer_type(type_node)
+        return type_node
     parser_error(token_index, INVALID_TYPE)
+
+def parse_pointer_type(pointee_type: int) -> int:
+    # TODO for 0.3: Consume the declarator '*' in char *a or char* a, wrap the base
+    # in NODE_POINTER and leave the name for the caller. Keep unary * separate.
+    runtime_error(s_pointer_type)
+    return NULL_NODE
 
 # Parses a sequence of statements enclosed in braces.
 def parse_block() -> int:
@@ -1440,17 +1491,25 @@ def parse_parameter() -> int:
     name_token = expect_token(other_identifier)
     return create_node(NODE_PARAMETER, type_node, name_token)
 
+def order_array_dimensions(type_node: int) -> None:
+    # TODO for 0.2: Reorder the size nodes in place. For int a[2][3], the outer count
+    # is 2 and the element is int[3]. The stride of a[i] must be 12 bytes.
+    return
+
 # Parses a variable declaration and its optional initializer.
 def parse_variable(flags: int, type_node: int, name_token: int) -> int:
     while check_token(op_left_bracket):
         type_node = parse_array(type_node)
 
-    initialiazer = NULL_NODE
+    if get_node_type(type_node) == NODE_ARRAY:
+        order_array_dimensions(type_node)
+
+    initializer = NULL_NODE
     if match_token(op_assign):
-        initialiazer = parse_expression()
+        initializer = parse_expression()
     
     expect_token(op_semicolon)
-    return create_node(NODE_VARIABLE, type_node ,name_token, initialiazer, flags)
+    return create_node(NODE_VARIABLE, type_node, name_token, initializer, flags)
 
 # Parses an array declaration using an existing element type.
 def parse_array(type_node: int) -> int:
@@ -1725,11 +1784,13 @@ def print_node(node: int) -> None:
 
 # Prints indentation based on the current AST depth.
 def print_indent(depth: int) -> None:
-    for i in range(depth):
+    i = 0
+    while i < depth:
         print_char(ord(' '))
         print_char(ord(' '))
         print_char(ord(' '))
         print_char(ord(' '))
+        i += 1
 
 # Prints a referenced lexer token at the specified depth.
 def print_ast_token(token: int, depth: int) -> None:
@@ -1803,6 +1864,8 @@ def print_ast(node: int, depth: int = 0) -> None:
         print_ast(b, depth)
     elif type_id == NODE_TYPE:
         print_ast_token(a, depth)
+    elif type_id == NODE_POINTER:
+        print_ast(a, depth)
     elif type_id == NODE_INDEX:
         print_ast(a, depth)
         print_ast(b, depth)
@@ -1942,6 +2005,7 @@ def get_symbol_address(symbol: int) -> int:
 def create_symbol(kind: int, name_token: int, type_node: int, declaration_node: int, scope_node: int, target_index: int = INVALID_INDEX, flags: int = 0) -> int:
     global symbol_pointer
 
+    validate_declaration(declaration_node, kind, scope_node)
     address = symbol_pointer
 
     if address + SYMBOL_LENGTH > symbol_buffer_length:
@@ -2091,6 +2155,23 @@ def get_bound_symbol(node: int) -> int:
 
 # SYMBOLIZER: GENERAL ---------------------------------------------------------
 
+def validate_declaration(node: int, kind: int, scope: int) -> None:
+    # TODO for 0.2: Use find_symbol_in_scope to reject duplicates, including a local
+    # that redeclares a parameter. Allow shadowing inside a nested block.
+    # Check modifier combinations, void variables and all parameter types
+    # (including parameters of imports and prototypes, which have no scope).
+    return
+
+def match_function_declaration(node: int) -> int:
+    # TODO for 0.2: Compare a prior prototype with this signature and its modifiers.
+    # Reuse its symbol, point it at the definition and reject a second body.
+    # Return NULL_SYMBOL when a new function symbol must be created.
+    return NULL_SYMBOL
+
+def validate_function_definitions() -> None:
+    # TODO for 0.2: After collection, report non-imported prototypes left without a body.
+    return
+
 # Initializes the symbolizer and processes the program's AST.
 def symbolize() -> None:
     global symbol_pointer, current_scope, current_function, function_count, import_count, global_count, local_count
@@ -2120,6 +2201,8 @@ def symbolize_program(node: int) -> None:
         collect_declaration(get_node_a(current))
         current = get_node_b(current)
         
+    validate_function_definitions()
+
     # Second pass: function bodies (all globals have already been symbolized so cross function calling works)
     current = declarations
     while current != NULL_NODE:
@@ -2134,7 +2217,9 @@ def collect_declaration(node: int) -> None:
     if type_id == NODE_FUNCTION:
         name_token = get_node_a(node)
         signature_node = get_node_b(node)
-        symbol = create_symbol(SYMBOL_FUNCTION, name_token, signature_node, node, GLOBAL_SCOPE, INVALID_INDEX, flags)
+        symbol = match_function_declaration(node)
+        if symbol == NULL_SYMBOL:
+            symbol = create_symbol(SYMBOL_FUNCTION, name_token, signature_node, node, GLOBAL_SCOPE, INVALID_INDEX, flags)
         bind_symbol(node, symbol)
 
     elif type_id == NODE_VARIABLE:
@@ -2191,6 +2276,23 @@ def symbolize_statement(node: int) -> None:
 
 # SYMBOLIZER: DECLARATIONS ----------------------------------------------------
 
+def validate_return_paths(function: int) -> None:
+    # TODO for 0.2: Check if control can reach the end of a non-void function.
+    # Account for both arms of an if and for loops with reachable breaks.
+    return
+
+def symbolize_array_dimensions(type_node: int) -> None:
+    # TODO for 0.2: Walk each NODE_ARRAY and bind its size expression in the current
+    # scope. Leave omitted dimensions for inference from the initializer.
+    return
+
+def validate_initializer(symbol: int, initializer: int) -> None:
+    # TODO for 0.2: Check the bound identifiers for reads of the variable being
+    # initialized. Check that imported globals have no initializer.
+    # TODO for 0.3: For a string literal, distinguish a char array that owns its bytes
+    # from a char pointer that holds the address of the literal.
+    return
+
 # Processes a function's parameters and body.
 def symbolize_function(node: int) -> None:
     global current_function
@@ -2198,7 +2300,7 @@ def symbolize_function(node: int) -> None:
     signature = get_node_b(node)
     body = get_node_c(node)
 
-    if body == NULL_NODE: # Imported functions have no body.
+    if body == NULL_NODE: # Import or prototype.
         return
 
     current_function = get_bound_symbol(node)
@@ -2206,6 +2308,7 @@ def symbolize_function(node: int) -> None:
 
     symbolize_parameters(get_node_b(signature))
     symbolize_block(body, False)
+    validate_return_paths(node)
 
     assign_local_indices(current_function)
     exit_scope()
@@ -2234,6 +2337,9 @@ def symbolize_variable(node: int) -> None:
     name_token = get_node_b(node)
     initializer_node = get_node_c(node)
 
+    if get_node_type(type_node) == NODE_ARRAY:
+        symbolize_array_dimensions(type_node)
+
     symbol = get_bound_symbol(node)
 
     # Create a symbol if it hasn't already been registered.
@@ -2243,8 +2349,14 @@ def symbolize_variable(node: int) -> None:
 
     if initializer_node != NULL_NODE:
         symbolize_expression(initializer_node)
+        validate_initializer(symbol, initializer_node)
 
 # SYMBOLIZER: STATEMENTS ------------------------------------------------------
+
+def validate_control_body(statement: int) -> None:
+    # TODO for 0.2: Reject declarations used directly as an if/else or while body.
+    # Requiring a block here keeps the declaration inside its own scope.
+    return
 
 # Processes the expression contained within a return statement.
 def symbolize_return(node: int) -> None:
@@ -2259,8 +2371,10 @@ def symbolize_if(node: int) -> None:
     else_node = get_node_c(node)
 
     symbolize_expression(condition_node)
+    validate_control_body(then_node)
     symbolize_statement(then_node)
     if else_node != NULL_NODE:
+        validate_control_body(else_node)
         symbolize_statement(else_node)
 
 # Processes a while loop's condition and body.
@@ -2269,6 +2383,7 @@ def symbolize_while(node: int) -> None:
     body_node = get_node_b(node)
 
     symbolize_expression(condition_node)
+    validate_control_body(body_node)
     symbolize_statement(body_node)
 
 # SYMBOLIZER: EXPRESSIONS -----------------------------------------------------
@@ -2336,8 +2451,13 @@ def symbolize_call(node: int) -> None:
     symbolize_expression(callee_node)
     symbolize_arguments(argument_list)
 
-    symbol = get_bound_symbol(callee_node)
-    bind_symbol(node, symbol)
+    # Only a named function can be called. Never reuse an inner call's binding.
+    if get_node_type(callee_node) == NODE_IDENTIFIER:
+        symbol = get_bound_symbol(callee_node)
+        if symbol != NULL_SYMBOL and get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+            bind_symbol(node, symbol)
+            return
+    bind_symbol(node, NULL_SYMBOL)
 
 # Processes the expressions contained within an argument list.
 def symbolize_arguments(node: int) -> None:
@@ -2393,8 +2513,16 @@ def assign_global_indices() -> None:
     symbol = 1
     index = 0
 
+    # Imported globals precede definitions in the global index space.
     while symbol < symbol_count:
-        if get_symbol_kind(symbol) == SYMBOL_GLOBAL:
+        if get_symbol_kind(symbol) == SYMBOL_GLOBAL and get_symbol_flags(symbol) & FLAG_IMPORT:
+            set_symbol_index(symbol, index)
+            index += 1
+        symbol += 1
+
+    symbol = 1
+    while symbol < symbol_count:
+        if get_symbol_kind(symbol) == SYMBOL_GLOBAL and not (get_symbol_flags(symbol) & FLAG_IMPORT):
             set_symbol_index(symbol, index)
             index += 1
 
@@ -2676,16 +2804,134 @@ def emit_integer(number: int) -> None:
         emit(ord('0') + digit)
         divisor //= 10
 
-# Emits the textual representation of a floating-point number.
+# Decimal formatting uses the same three digit buffers as compiler.0.1.wal.
+# Write number * 2^exponent as decimal digits, least significant first.
+def make_digits(number: int, exponent: int, base: int) -> int:
+    length = 0
+    while number > 0:
+        scratch[base + length] = number % 10
+        number //= 10
+        length += 1
+
+    # For negative powers, multiply by five and move the decimal point later.
+    while exponent != 0:
+        factor = 1
+        if exponent < 0:
+            while exponent < 0 and factor < 10000000:
+                factor *= 5
+                exponent += 1
+        else:
+            while exponent > 0 and factor < 10000000:
+                factor *= 2
+                exponent -= 1
+
+        carry = 0
+        index = 0
+        while index < length:
+            product = scratch[base + index] * factor + carry
+            scratch[base + index] = product % 10
+            carry = product // 10
+            index += 1
+        while carry > 0:
+            scratch[base + length] = carry % 10
+            carry //= 10
+            length += 1
+    return length
+
+def digit_at(base: int, length: int, index: int) -> int:
+    if index < 0 or index >= length:
+        return 0
+    return scratch[base + index]
+
+def has_remainder(base: int, count: int) -> bool:
+    while count > 0:
+        count -= 1
+        if scratch[base + count] != 0:
+            return True
+    return False
+
+# Emit the shortest round-tripping decimal without exponent notation.
 def emit_floating(number: float) -> None:
-    # The assembler reads decimal digits and a point, without exponent syntax.
-    text = str(number)
-    if 'e' in text:
-        from decimal import Decimal
-        text = format(Decimal(text), 'f')
-        if '.' not in text:
-            text += '.0'
-    emit_string(text)
+    # NaN and infinities have no decimal literal in WAL.
+    if number - number != 0.0:
+        runtime_error(s_invalid_floating_point_constant_evaluation)
+    if copysign(1.0, number) < 0.0:
+        emit(ord('-'))
+        number = -number
+    if number == 0.0:
+        emit(ord('0'))
+        emit(ord('.'))
+        emit(ord('0'))
+        return
+
+    # Recover the significand by exact powers of two. In WAL, float_bits
+    # reads these fields directly from the f64 in memory.
+    exponent = 0
+    while number >= 2.0:
+        number *= 0.5
+        exponent += 1
+    while number < 1.0 and exponent > -1022:
+        number *= 2.0
+        exponent -= 1
+    mantissa = int(number * 4503599627370496.0)
+    lower_step = 2
+    if exponent > -1022 and mantissa == 1 << 52:
+        lower_step = 1
+    even = (mantissa & 1) == 0
+    exponent -= 54
+    scale = 0
+    if exponent < 0:
+        scale = -exponent
+
+    # Determine which decimal prefixes round back to this value.
+    low_len = make_digits(4 * mantissa - lower_step, exponent, LOWER_DIGITS)
+    length = make_digits(4 * mantissa, exponent, VALUE_DIGITS)
+    high_len = make_digits(4 * mantissa + 2, exponent, UPPER_DIGITS)
+    index = length
+    low_gap = 0
+    high_gap = 0
+    while index >= 0:
+        digit = digit_at(VALUE_DIGITS, length, index)
+        low_gap = low_gap * 10 + digit - digit_at(LOWER_DIGITS, low_len, index)
+        high_gap = high_gap * 10 + digit_at(UPPER_DIGITS, high_len, index) - digit
+        down = low_gap > 0 or (even and not has_remainder(LOWER_DIGITS, index))
+        up = high_gap > 1 or (high_gap == 1 and (even or has_remainder(UPPER_DIGITS, index)))
+        if down or up:
+            break
+        index -= 1
+
+    # When both choices are valid, round to nearest with ties to even.
+    next_digit = digit_at(VALUE_DIGITS, length, index - 1)
+    nearest_up = next_digit > 5 or (next_digit == 5 and
+                  ((digit & 1) != 0 or has_remainder(VALUE_DIGITS, index - 1)))
+    if up and (not down or nearest_up):
+        carry_index = index
+        while carry_index < length and scratch[VALUE_DIGITS + carry_index] == 9:
+            scratch[VALUE_DIGITS + carry_index] = 0
+            carry_index += 1
+        if carry_index == length:
+            scratch[VALUE_DIGITS + length] = 1
+            length += 1
+        else:
+            scratch[VALUE_DIGITS + carry_index] += 1
+    while index < length and scratch[VALUE_DIGITS + index] == 0:
+        index += 1
+
+    position = length - 1
+    if position < scale:
+        position = scale
+    while position >= scale:
+        if position < index:
+            emit(ord('0'))
+        else:
+            emit(ord('0') + digit_at(VALUE_DIGITS, length, position))
+        position -= 1
+    emit(ord('.'))
+    if position < index:
+        emit(ord('0'))
+    while position >= index:
+        emit(ord('0') + digit_at(VALUE_DIGITS, length, position))
+        position -= 1
 
 # Emits the original source text associated with a lexer token.
 def emit_token(token: int) -> None:
@@ -2720,10 +2966,23 @@ def emit_hex_byte(value: int) -> None:
 
 # TYPE MANAGEMENT -------------------------------------------------------------
 
+def get_integer_literal_type(token: int) -> int:
+    # TODO for 0.2: Choose TYPE_I32 or TYPE_I64 by range, including signed minima.
+    return TYPE_I32
+
+def get_dereference_type(node: int) -> int:
+    # TODO for 0.3: Resolve the pointed-to type and reject non-pointer operands.
+    runtime_error(s_dereference)
+    return TYPE_VOID
+
 # Converts an AST type node into a WebAssembly value type.
 def get_wasm_type(type_node: int) -> int:
+    if get_node_type(type_node) == NODE_POINTER:
+        return TYPE_I32
     if get_node_type(type_node) != NODE_TYPE:
         codegen_error(type_node, s_unsupported_type)
+    if get_node_flags(type_node) & FLAG_CHAR:
+        return TYPE_I32
     type_token = get_node_a(type_node)
     token_start = get_token_start(type_token)
     token_length = get_token_length(type_token)
@@ -2763,9 +3022,17 @@ def get_expression_type(node: int) -> int:
         symbol = get_bound_symbol(node)
         if symbol == NULL_SYMBOL or get_symbol_kind(symbol) == SYMBOL_FUNCTION:
             codegen_error(node, s_invalid_symbol_access)
+        if get_node_type(get_symbol_type(symbol)) == NODE_ARRAY:
+            return TYPE_I32 # Linear memory address.
         return get_symbol_wasm_type(symbol)
     elif node_type == NODE_INDEX:
-        return get_wasm_type(get_indexed_type(node))
+        base = get_node_a(node)
+        if get_node_type(base) == NODE_LITERAL and get_token_type(get_node_a(base)) == other_string_literal:
+            return TYPE_I32 # Zero-extended byte.
+        element_type = get_indexed_type(node)
+        if get_node_type(element_type) == NODE_ARRAY:
+            return TYPE_I32
+        return get_wasm_type(element_type)
     elif node_type == NODE_BINARY:
         operator = get_token_type(get_node_a(node))
 
@@ -2793,18 +3060,19 @@ def get_expression_type(node: int) -> int:
         operator = get_token_type(get_node_a(node))
         operand = get_node_b(node)
 
-        if operator == op_logical_not:
+        if operator == op_logical_not or operator == op_bitwise_and:
             return TYPE_I32
+        if operator == op_mul:
+            return get_dereference_type(node)
 
         return get_expression_type(operand)
     elif node_type == NODE_ASSIGNMENT:
         destination = get_node_a(node)
         return get_expression_type(destination)
     elif node_type == NODE_CALL:
-        callee = get_node_a(node)
-        symbol = get_bound_symbol(callee)
-        if symbol == NULL_SYMBOL or get_symbol_kind(symbol) != SYMBOL_FUNCTION:
-            codegen_error(callee, s_invalid_function_call)
+        symbol = get_bound_symbol(node)
+        if symbol == NULL_SYMBOL:
+            codegen_error(node, s_invalid_function_call)
         return get_function_return_type(symbol)
 
     codegen_error(node, s_unsupported_type)
@@ -2814,10 +3082,8 @@ def get_literal_type(node: int) -> int:
     token = get_node_a(node)
     token_type = get_token_type(token)
 
-    if token_type == other_unsigned_integer:
-        return TYPE_I32
-    elif token_type == other_signed_integer:
-        return TYPE_I32
+    if token_type == other_unsigned_integer or token_type == other_signed_integer:
+        return get_integer_literal_type(token)
     elif token_type == other_decimal:
         return TYPE_F64
     elif token_type == other_character_literal:
@@ -2942,7 +3208,7 @@ def wal_control_instruction(instruction: str, type_id: int, label: str = "", dep
     else:
         emit_type(type_id)
 
-    if len(label) > 0: # would be label == 0 in WAL
+    if label != "":
         emit_space()
         wal_label_definition(label, depth)
 
@@ -3068,11 +3334,11 @@ def wal_label_reference(name: str, depth: int) -> None:
     emit_integer(depth)
 
 # Emits the beginning of a structured block.
-def wal_block(type_id: int = TYPE_VOID, label: str = 0, depth: int = 0) -> None:
+def wal_block(type_id: int = TYPE_VOID, label: str = "", depth: int = 0) -> None:
     wal_control_instruction(s_block, type_id, label, depth)
 
 # Emits the beginning of a structured loop.
-def wal_loop(type_id: int = TYPE_VOID, label: str = 0, depth: int = 0) -> None:
+def wal_loop(type_id: int = TYPE_VOID, label: str = "", depth: int = 0) -> None:
     wal_control_instruction(s_loop, type_id, label, depth)
 
 # Emits the beginning of a conditional block.
@@ -3188,6 +3454,10 @@ def wal_type_reference(signature: int) -> None:
 
 # Emits an imported function definition.
 def wal_define_import(symbol: int) -> None:
+    if get_symbol_kind(symbol) == SYMBOL_GLOBAL:
+        wal_define_global_import(symbol)
+        return
+
     signature = get_symbol_type(symbol)
 
     emit_string(s_define_import_env_)
@@ -3209,7 +3479,7 @@ def wal_define_function(symbol: int) -> None:
     emit_newline()
 
 # Emits a global variable definition with an initial value.
-def wal_define_global(symbol: int, value: int | float = 0) -> None:
+def wal_define_global(symbol: int, integer: int, floating: float) -> None:
     flags = get_symbol_flags(symbol)
     type_id = get_symbol_wasm_type(symbol)
 
@@ -3226,13 +3496,13 @@ def wal_define_global(symbol: int, value: int | float = 0) -> None:
     emit_space()
 
     if is_integer_type(type_id):
-        emit_integer(int(value))
+        emit_integer(integer)
     elif is_floating_type(type_id):
-        emit_floating(float(value))
+        emit_floating(floating)
 
     emit_newline()
 
-# Emits a symbolic function reference.
+# Writes the WAL name used by direct calls and function exports.
 def wal_function_reference(symbol: int) -> None:
     emit_string(s_ds_f_)
     if get_symbol_flags(symbol) & FLAG_IMPORT:
@@ -3250,8 +3520,20 @@ def wal_define_export(symbol: int) -> None:
         wal_function_reference(symbol)
 
         emit_newline()
+    elif kind == SYMBOL_GLOBAL:
+        wal_define_global_export(symbol)
     else:
         codegen_error(get_symbol_declaration(symbol), s_unsupported_type)
+
+def wal_define_global_import(symbol: int) -> None:
+    # TODO for 0.2: Emit a global import with the declared type and mutability. Use
+    # the same imported name in wal_global_get, wal_global_set and exports.
+    runtime_error(s_global_import)
+
+def wal_define_global_export(symbol: int) -> None:
+    # TODO for 0.2: Export the global by its WAL reference. Distinguish a scalar
+    # global from an array stored in memory before writing the export.
+    runtime_error(s_global_export)
 
 # Emits a linear memory definition.
 def wal_define_memory(minimum: int, maximum: int = -1, name: int = 0) -> None:
@@ -3403,15 +3685,24 @@ def codegen() -> None:
 
 # Generates all sections belonging to the program.
 def generate_program(node: int) -> None:
+    allocate_array_storage()
+    prepare_global_initializers(node)
     generate_type_section()
     generate_import_section()
     generate_function_section()
-    allocate_array_storage()
     generate_export_section()
     generate_code_section()
     generate_global_section()
     generate_data_section()
     generate_memory_section()
+
+def prepare_global_initializers(program: int) -> None:
+    # TODO for 0.3: After static arrays, reserve global strings before emitting the
+    # stack base. Plan a startup function for non-constant initializers before
+    # emitting signatures and functions. Keep declaration order and dependencies.
+    # Reserve literal data for global char pointers here. Char arrays already
+    # have their own storage and must not reserve a second copy of the string.
+    return
 
 # Determines whether two function signatures have equivalent types.
 def compare_signatures(signature_a: int, signature_b: int) -> bool:
@@ -3483,7 +3774,8 @@ def generate_import_section() -> None:
     section_started = False
 
     while symbol < symbol_count:
-        if get_symbol_kind(symbol) == SYMBOL_FUNCTION:
+        kind = get_symbol_kind(symbol)
+        if kind == SYMBOL_FUNCTION or kind == SYMBOL_GLOBAL:
             if get_symbol_flags(symbol) & FLAG_IMPORT:
 
                 if not section_started:
@@ -3546,7 +3838,9 @@ def generate_global_section() -> None:
         emit_newline()
 
     while symbol < symbol_count:
-        if get_symbol_kind(symbol) == SYMBOL_GLOBAL and get_symbol_storage(symbol) == STORAGE_GLOBAL:
+        if (get_symbol_kind(symbol) == SYMBOL_GLOBAL and
+                not (get_symbol_flags(symbol) & FLAG_IMPORT) and
+                get_symbol_storage(symbol) == STORAGE_GLOBAL):
 
             if not section_started:
                 wal_section_begin(SECTION_GLOBAL)
@@ -3676,10 +3970,23 @@ def generate_variable(node: int) -> None:
     symbol = get_bound_symbol(node)
     initializer = get_node_c(node)
     if get_symbol_storage(symbol) == STORAGE_STACK_MEMORY:
+        if get_dynamic_array_bound(node) != NULL_NODE:
+            generate_dynamic_array_allocation(node)
+        if initializer != NULL_NODE:
+            generate_array_initializer(node)
         return
 
     if initializer == NULL_NODE:
         return
+
+    type_node = get_symbol_type(symbol)
+    if get_node_type(type_node) == NODE_POINTER and get_node_type(initializer) == NODE_LITERAL:
+        token = get_node_a(initializer)
+        if get_token_type(token) == other_string_literal:
+            address = get_char_pointer_address(node, token)
+            wal_const_integer(TYPE_I32, address)
+            generate_symbol_set(symbol)
+            return
 
     source_type = get_expression_type(initializer)
     target_type = get_symbol_wasm_type(symbol)
@@ -3688,35 +3995,73 @@ def generate_variable(node: int) -> None:
     generate_conversion(source_type, target_type, initializer)
     generate_symbol_set(symbol)
 
+def get_char_pointer_address(declaration: int, token: int) -> int:
+    # TODO for 0.3: For char *a = "a", verify the pointee is char. Return the address
+    # of the zero-terminated literal, using generate_string_literal for locals
+    # and the address saved by prepare_global_initializers for globals.
+    # For later a[i] support, get_indexed_type must follow NODE_POINTER
+    # and generate_index_address must load the pointer value as the base.
+    runtime_error(s_char_pointer)
+    return 0
+
+def get_global_string_address(node: int) -> int:
+    # TODO for 0.3: Return the address reserved for this declaration's string literal.
+    runtime_error(s_global_string)
+    return 0
+
+def generate_runtime_global(node: int) -> None:
+    # TODO for 0.3: Emit the typed default for a global assigned at startup.
+    # Reject initializers that require writing an immutable global.
+    runtime_error(s_runtime_initializer)
+
 # Generates a global variable and its initializer.
 def generate_global(node: int) -> None:
     symbol = get_bound_symbol(node)
     initializer = get_node_c(node)
     type_id = get_symbol_wasm_type(symbol)
 
-    if initializer == NULL_NODE:
-        wal_define_global(symbol, 0)
+    # Match WAL's separate i64 and f64 arguments. Only one is emitted.
+    integer = 0
+    floating = 0.0
+    if initializer != NULL_NODE:
+        kind = get_node_type(initializer)
+        if kind == NODE_CALL:
+            generate_runtime_global(node)
+            return
+        if kind == NODE_LITERAL and get_token_type(get_node_a(initializer)) == other_string_literal:
+            if get_node_type(get_symbol_type(symbol)) == NODE_POINTER:
+                integer = get_char_pointer_address(node, get_node_a(initializer))
+            else:
+                integer = get_global_string_address(node)
+        elif is_integer_type(type_id):
+            integer = evaluate_constant_expression_int(initializer)
+        elif is_floating_type(type_id):
+            floating = evaluate_constant_expression_float(initializer)
+        else:
+            codegen_error(node, s_unsupported_type)
 
-    elif is_integer_type(type_id):
-        value = evaluate_constant_expression_int(initializer)
-        wal_define_global(symbol, value)
-    elif is_floating_type(type_id):
-        value = evaluate_constant_expression_float(initializer)
-        wal_define_global(symbol, value)
-    else:
-        codegen_error(node, s_unsupported_type)
+    wal_define_global(symbol, integer, floating)
 
-# THIS FUNCTION IS ONLY FOR PYTHON. ANY CALL TO THIS FUNCTION CAN BE REPLACED WITH `i32.div_s` IN WAL FILE
+# Match i64.div_s, which truncates toward zero.
 def divide_integer(left: int, right: int, node: int) -> int:
     if right == 0:
         codegen_error(node, s_division_by_zero)
-    result = abs(left) // abs(right)
-    if (left < 0) != (right < 0):
+    if left == -(1 << 63) and right == -1:
+        codegen_error(node, s_invalid_constant_expression)
+    negative = (left < 0) != (right < 0)
+    if left < 0:
+        left = -left
+    if right < 0:
+        right = -right
+    result = left // right
+    if negative:
         return -result
     return result
 
 # Evaluates an integer constant expression at compile time.
 def evaluate_constant_expression_int(node: int) -> int:
+    # TODO for 0.2: Fold by operand type before conversion. Match integer widths,
+    # overflow and shift masks. Short-circuit && and || and detect const cycles.
     node_type = get_node_type(node)
 
     if node_type == NODE_LITERAL:
@@ -3744,7 +4089,7 @@ def evaluate_constant_expression_int(node: int) -> int:
         elif operator == op_mul:
             return left * right
         elif operator == op_div:
-            return divide_integer(left, right, get_node_c(node)) # can use i32.div_s -- `divide_integer` is only for python implementation
+            return divide_integer(left, right, get_node_c(node))
         elif operator == op_mod:
             quotient = divide_integer(left, right, get_node_c(node))
             return left - quotient * right
@@ -3791,6 +4136,8 @@ def evaluate_constant_expression_int(node: int) -> int:
 
 # Evaluates a floating-point constant expression at compile time.
 def evaluate_constant_expression_float(node: int) -> float:
+    # TODO for 0.2: Resolve named constants and evaluate integer subexpressions
+    # with the integer evaluator before converting their results to f64.
     node_type = get_node_type(node)
     if node_type == NODE_LITERAL:
         token = get_node_a(node)
@@ -3995,6 +4342,10 @@ def generate_identifier(node: int) -> None:
     if symbol == NULL_SYMBOL:
         codegen_error(node, s_undefined_symbol)
 
+    if get_node_type(get_symbol_type(symbol)) == NODE_ARRAY:
+        generate_array_value(node)
+        return
+
     get_expression_type(node)
     generate_symbol_get(symbol)
 
@@ -4035,6 +4386,7 @@ def generate_binary(node: int) -> None:
     right_type = get_expression_type(right)
 
     if operator == op_shl or operator == op_shr:
+        validate_shift_operands(node, left_type, right_type)
         common_type = left_type
     else:
         common_type = get_common_type(left_type, right_type, node)
@@ -4046,6 +4398,10 @@ def generate_binary(node: int) -> None:
     generate_conversion(right_type, common_type, right)
 
     generate_binary_operator(node, common_type)
+
+def validate_shift_operands(node: int, left_type: int, right_type: int) -> None:
+    # TODO for 0.2: Require integer operands before converting the shift count.
+    return
 
 # Generates the instruction associated with a binary operator.
 def generate_binary_operator(node: int, type_id: int) -> None:
@@ -4112,8 +4468,15 @@ def generate_binary_operator(node: int, type_id: int) -> None:
 def generate_unary(node: int) -> None:
     operator = get_token_type(get_node_a(node))
     operand = get_node_b(node)
-    type_id = get_expression_type(operand)
 
+    if operator == op_bitwise_and:
+        generate_address_of(operand)
+        return
+    if operator == op_mul:
+        generate_dereference(operand, get_dereference_type(node))
+        return
+
+    type_id = get_expression_type(operand)
     if operator == op_increment or operator == op_decrement:
         generate_update(node, operand, operator, NULL_NODE)
         return
@@ -4129,11 +4492,27 @@ def generate_unary(node: int) -> None:
     generate_expression(operand)
     generate_unary_operator(node, type_id)
 
+def generate_address_of(operand: int) -> None:
+    # TODO for 0.3: Mark address-taken scalars for memory storage before frame layout.
+    # Emit the lvalue address without first loading the operand's value.
+    runtime_error(s_address_of)
+
+def generate_dereference(operand: int, type_id: int) -> None:
+    # TODO for 0.3: Evaluate the pointer once, then load the pointed-to type.
+    runtime_error(s_dereference)
+
+def generate_bitwise_not(node: int, type_id: int) -> None:
+    # TODO for 0.2: Require an integer and XOR the value on the stack with all ones
+    # of the same width (i32 or i64).
+    runtime_error(s_bitwise_not)
+
 # Generates the instructions associated with a unary operator.
 def generate_unary_operator(node: int, type_id: int) -> None:
     operator = get_token_type(get_node_a(node))
     if operator == op_add:
         return
+    elif operator == op_bitwise_not:
+        generate_bitwise_not(node, type_id)
 
     elif operator == op_sub:
         if is_integer_type(type_id):
@@ -4151,11 +4530,19 @@ def generate_assignment(node: int) -> None:
 
 # Evaluates the destination once and leaves the old or updated value on the stack.
 def generate_update(node: int, destination: int, operator: int, expression: int) -> None:
+    if get_node_type(destination) == NODE_UNARY and get_token_type(get_node_a(destination)) == op_mul:
+        generate_pointer_update(node, get_node_b(destination), operator, expression)
+        return
+
     indexed = get_node_type(destination) == NODE_INDEX
     if indexed:
         symbol = get_array_symbol(destination)
+        if get_node_type(get_indexed_type(destination)) == NODE_ARRAY:
+            codegen_error(destination, s_invalid_assignment)
     elif get_node_type(destination) == NODE_IDENTIFIER:
         symbol = get_bound_symbol(destination)
+        if symbol != NULL_SYMBOL and get_node_type(get_symbol_type(symbol)) == NODE_ARRAY:
+            codegen_error(destination, s_invalid_assignment)
     else:
         codegen_error(node, s_invalid_assignment)
 
@@ -4234,15 +4621,18 @@ def emit_value_local(instruction: str, type_id: int) -> None:
 
 # Generates a function call and its arguments.
 def generate_call(node: int) -> None:
-    callee = get_node_a(node)
-    function = get_bound_symbol(callee)
-
-    if function == NULL_SYMBOL or get_symbol_kind(function) != SYMBOL_FUNCTION:
-        codegen_error(callee, s_invalid_function_call)
+    function = get_bound_symbol(node)
+    if function == NULL_SYMBOL:
+        codegen_error(node, s_invalid_function_call)
 
     generate_arguments(node, function)
 
     wal_call(function)
+
+def generate_pointer_update(node: int, pointer: int, operator: int, expression: int) -> None:
+    # TODO for 0.3: Share indexed updates' single address evaluation, conversion,
+    # store and prefix/postfix results for *p = x, *p += x and (*p)++.
+    runtime_error(s_dereference)
 
 # Generates the arguments passed to a function.
 def generate_arguments(call: int, function: int) -> None:
@@ -4269,9 +4659,27 @@ def generate_arguments(call: int, function: int) -> None:
 
 # Generates an indexed memory access.
 def generate_index(node: int) -> None:
-    type_id = get_expression_type(node)
+    base = get_node_a(node)
+    if get_node_type(base) == NODE_LITERAL and get_token_type(get_node_a(base)) == other_string_literal:
+        generate_string_index(base, get_node_b(node))
+        return
+
+    element_type = get_indexed_type(node)
+    if get_node_type(element_type) == NODE_ARRAY:
+        generate_array_value(node)
+        return
+
+    type_id = get_wasm_type(element_type)
     generate_index_address(node)
     wal_load(type_id, get_type_alignment(type_id), 0)
+
+def generate_string_index(literal: int, index: int) -> None:
+    # TODO for 0.3: Emit the string address and integer byte offset, then i32.load8_u.
+    runtime_error(s_string_index)
+
+def generate_array_value(node: int) -> None:
+    # TODO for 0.3: Emit the base address of an array or subarray without loading it.
+    runtime_error(s_array_value)
 
 # Generates the memory address of an indexed expression.
 def generate_index_address(node: int) -> None:
@@ -4298,6 +4706,10 @@ def generate_index_address(node: int) -> None:
 def generate_symbol_address(node: int) -> None:
     symbol = get_bound_symbol(node)
     storage = get_symbol_storage(symbol)
+
+    if storage == STORAGE_STACK_MEMORY and get_dynamic_array_bound(get_symbol_declaration(symbol)) != NULL_NODE:
+        generate_dynamic_array_address(symbol)
+        return
 
     if storage == STORAGE_STATIC_MEMORY:
         offset = get_symbol_memory_offset(symbol)
@@ -4352,6 +4764,8 @@ def get_indexed_type(node: int) -> int:
 # Computes the byte size of a scalar or a fixed-size array.
 def get_memory_size(type_node: int) -> int:
     if get_node_type(type_node) != NODE_ARRAY:
+        if get_node_type(type_node) == NODE_TYPE and get_node_flags(type_node) & FLAG_CHAR:
+            return 1
         type_id = get_wasm_type(type_node)
         if type_id == TYPE_VOID:
             codegen_error(type_node, s_unsupported_type)
@@ -4369,12 +4783,44 @@ def get_memory_size(type_node: int) -> int:
         codegen_error(size, s_invalid_array_size)
     return count * stride
 
+def prepare_char_array(declaration: int, token: int) -> None:
+    # TODO for 0.3: For char a[] = "a", infer get_string_literal_length(token) + 1
+    # bytes, including the trailing zero. Record the bound before allocating
+    # storage. Check explicit bounds against the decoded length, including escapes.
+    runtime_error(s_char_array)
+
+def infer_array_dimensions(declaration: int) -> None:
+    # TODO for 0.3: Fill omitted dimensions from an initializer when possible.
+    # Leave unresolved sizes for get_memory_size to diagnose.
+    return
+
+def get_dynamic_array_bound(declaration: int) -> int:
+    # TODO for 0.3: Return the non-constant bound node for a variable-length local
+    # array. Return NULL_NODE for fixed arrays. Globals require a constant size.
+    return NULL_NODE
+
+def generate_dynamic_array_allocation(declaration: int) -> None:
+    # TODO for 0.3: Evaluate bounds once, check size and alignment, save the base and
+    # arrange stack restoration on scope exit, break, continue and return.
+    # A function with only dynamic arrays still needs a saved frame base.
+    runtime_error(s_dynamic_array)
+
+def generate_dynamic_array_address(symbol: int) -> None:
+    # TODO for 0.3: Retrieve the saved base address instead of a fixed frame offset.
+    runtime_error(s_dynamic_array)
+
+def generate_array_initializer(declaration: int) -> None:
+    # TODO for 0.3: Check element types and capacity. Use data segments for static
+    # arrays and stores at the declaration for local arrays.
+    # For char a[] = "a", write 0x61 and 0x00 into the array itself. Copy
+    # decoded bytes into each local frame and zero-fill spare capacity.
+    # Use i32.load8_u and i32.store8 for char elements in generate_index
+    # and generate_update so a write to a[0] preserves the terminator.
+    runtime_error(s_array_initializer)
+
 # Assigns an aligned offset to an array and returns the next free byte.
 def allocate_array(symbol: int, offset: int) -> int:
     declaration = get_symbol_declaration(symbol)
-    if get_node_c(declaration) != NULL_NODE:
-        codegen_error(get_node_c(declaration), s_invalid_assignment)
-
     offset = (offset + 7) & ~7
     size = get_memory_size(get_symbol_type(symbol))
     if offset + size > 0xFFFFFFFF:
@@ -4397,12 +4843,31 @@ def allocate_array_storage() -> None:
     symbol = 1
     while symbol < symbol_pointer // SYMBOL_LENGTH:
         storage = get_symbol_storage(symbol)
+        if storage == STORAGE_STATIC_MEMORY or storage == STORAGE_STACK_MEMORY:
+            declaration = get_symbol_declaration(symbol)
+            element = get_node_a(get_symbol_type(symbol))
+            initializer = get_node_c(declaration)
+            if (get_node_flags(element) & FLAG_CHAR and
+                    get_node_type(initializer) == NODE_LITERAL and
+                    get_token_type(get_node_a(initializer)) == other_string_literal):
+                prepare_char_array(declaration, get_node_a(initializer))
+            else:
+                infer_array_dimensions(declaration)
         if storage == STORAGE_STATIC_MEMORY:
             codegen_static_memory_ptr = allocate_array(symbol, codegen_static_memory_ptr)
             codegen_has_arrays = True
         elif storage == STORAGE_STACK_MEMORY:
             codegen_has_stack = True
             codegen_has_arrays = True
+        symbol += 1
+
+    # Finish reserving every static array before any initializer emits data.
+    symbol = 1
+    while symbol < symbol_pointer // SYMBOL_LENGTH:
+        if get_symbol_storage(symbol) == STORAGE_STATIC_MEMORY:
+            declaration = get_symbol_declaration(symbol)
+            if get_node_c(declaration) != NULL_NODE:
+                generate_array_initializer(declaration)
         symbol += 1
 
 # Assigns frame offsets to local arrays, including those in nested blocks.
@@ -4414,7 +4879,8 @@ def allocate_stack_frame(function: int) -> None:
     symbol = 1
     while symbol < symbol_pointer // SYMBOL_LENGTH:
         if get_symbol_storage(symbol) == STORAGE_STACK_MEMORY and is_scope_within(get_symbol_scope(symbol), function):
-            codegen_frame_size = allocate_array(symbol, codegen_frame_size)
+            if get_dynamic_array_bound(get_symbol_declaration(symbol)) == NULL_NODE:
+                codegen_frame_size = allocate_array(symbol, codegen_frame_size)
         symbol += 1
 
     codegen_frame_size = (codegen_frame_size + 7) & ~7
