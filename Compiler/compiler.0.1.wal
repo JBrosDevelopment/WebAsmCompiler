@@ -1,4 +1,4 @@
-; Compiler 0.0: CWeb to WAL. Assemble with assembler.1.5.wal.wasm.
+; Compiler 0.1: CWeb to WAL. Assemble with assembler.1.5.wal.wasm.
 ; The CLI reads the source, runs all four compiler stages, then writes the WAL file.
 
 #l_global 66

@@ -170,6 +170,126 @@ s_invalid_address = "Codegen Error, Invalid address expression.\0"
 s_symbol_not_addressable = "Codegen Error, Symbol not addressable.\0"
 s_break_outside_loop = "Codegen Error, Break Outside Loop.\0"
 s_continue_outside_loop = "Codegen Error, Continue Outside Loop.\0"
+s_EOF = "EOF"
+s_break = "break"
+s_continue = "continue"
+s_hex_ = "hex "
+s_void = "void"
+s_i32 = "i32"
+s_i64 = "i64"
+s_f32 = "f32"
+s_f64 = "f64"
+s_uleb_ = "uleb "
+s_NO_RETURN = "NO_RETURN"
+s__dot_const_sleb_ = ".const sleb "
+s__dot_const_ = ".const "
+s_float32_ = "float32 "
+s_float64_ = "float64 "
+s_local_dot_get_ds_ = "local.get $"
+s_local_dot_set_ds_ = "local.set $"
+s_local_dot_tee_ds_ = "local.tee $"
+s_global_dot_get_ds_gl_ = "global.get $gl_"
+s_global_dot_set_ds_gl_ = "global.set $gl_"
+s_call_ = "call "
+s_return = "return"
+s_drop = "drop"
+s__dot_load_uleb_ = ".load uleb "
+s__uleb_ = " uleb "
+s__dot_store_uleb_ = ".store uleb "
+s__s = "_s"
+s_block = "block"
+s_loop = "loop"
+s_if = "if"
+s_else = "else"
+s_br_ = "br "
+s_br_if_ = "br_if "
+s_end = "end"
+s_SECTION_HEADER = "SECTION_HEADER"
+s_SECTION_ = "SECTION "
+s_SECTION_TYPE = "SECTION_TYPE"
+s_SECTION_IMPORT = "SECTION_IMPORT"
+s_SECTION_FUNCTION = "SECTION_FUNCTION"
+s_SECTION_MEMORY = "SECTION_MEMORY"
+s_SECTION_GLOBAL = "SECTION_GLOBAL"
+s_SECTION_EXPORT = "SECTION_EXPORT"
+s_SECTION_CODE = "SECTION_CODE"
+s_SECTION_DATA = "SECTION_DATA"
+s_SECTION_CUSTOM = "SECTION_CUSTOM"
+s_SECTION_END = "SECTION_END"
+s_define_type_FUNCTION_ = "define_type FUNCTION "
+s_void_space = "void "
+s_right_arrow_ = "-> "
+s_ds_t_ = "$t_"
+s_void_prefix = "void_"
+s__ = "_"
+s_define_import_env_ = "define_import env "
+s__FUNCTION_KIND_ = " FUNCTION_KIND "
+s_define_function_ = "define_function "
+s_define_global_ = "define_global "
+s_IMMUTABLE_ = "IMMUTABLE "
+s_MUTABLE_ = "MUTABLE "
+s_ds_f_ = "$f_"
+s_env_ = "env_"
+s_define_export_ = "define_export "
+s_define_memory_ = "define_memory "
+s_0_ = "0 "
+s_1_ = "1 "
+s_memory = "memory"
+s_working = "working"
+s_mem = "mem"
+s_define_code = "define_code"
+s__none = " none"
+s_code_end = "code_end"
+s_define_locals = "define_locals"
+s__i32_0_address_i32_0_value_i32_i64_0_value_i64_f32_0_value_f32_f64_0_value_f64 = " i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64"
+s__i32_0_frame = " i32 0_frame"
+s_define_global_MUTABLE_0_stack_i32_ = "define_global MUTABLE 0_stack i32 "
+s_global_dot_get_ds_gl_0_stack = "global.get $gl_0_stack"
+s_local_dot_set_ds_0_frame = "local.set $0_frame"
+s_unreachable = "unreachable"
+s_memory_dot_size_uleb_0 = "memory.size uleb 0"
+s_global_dot_set_ds_gl_0_stack = "global.set $gl_0_stack"
+s_local_dot_tee_ds_0_address = "local.tee $0_address"
+s_local_dot_get_ds_0_address = "local.get $0_address"
+s_local_dot_tee = "local.tee"
+s_local_dot_get = "local.get"
+s__ds_0_value_ = " $0_value_"
+s_local_dot_get_ds_0_frame = "local.get $0_frame"
+s_define_data_active_ = "define_data active "
+s__DATA_ = " DATA "
+s_wrap_i64 = "wrap_i64"
+s_trunc_f32_s = "trunc_f32_s"
+s_trunc_f64_s = "trunc_f64_s"
+s_extend_i32_s = "extend_i32_s"
+s_convert_i32_s = "convert_i32_s"
+s_convert_i64_s = "convert_i64_s"
+s_demote_f64 = "demote_f64"
+s_promote_f32 = "promote_f32"
+s_ge_u = "ge_u"
+s_add = "add"
+s_shr_u = "shr_u"
+s_eqz = "eqz"
+s_ne = "ne"
+s_sub = "sub"
+s_mul = "mul"
+s_div_s = "div_s"
+s_div = "div"
+s_rem_s = "rem_s"
+s_eq = "eq"
+s_lt_s = "lt_s"
+s_lt = "lt"
+s_gt_s = "gt_s"
+s_gt = "gt"
+s_le_s = "le_s"
+s_le = "le"
+s_ge_s = "ge_s"
+s_ge = "ge"
+s_and = "and"
+s_or = "or"
+s_xor = "xor"
+s_shl = "shl"
+s_shr_s = "shr_s"
+s_neg = "neg"
 
 def fd_read(fd, iovs_ptr, iovs_len, nread_ptr): # imported WASI function
     iovs_ptr.extend(fd.read(iovs_len))
@@ -830,7 +950,7 @@ def lex():
 # Prints the contents of an individual lexer token.
 def print_token(token: int) -> None:
     if token < 0 or token >= token_count:
-        print_string("EOF")
+        print_string(s_EOF)
         return
 
     type_id = get_token_type(token)
@@ -1687,10 +1807,10 @@ def print_ast(node: int, depth: int = 0) -> None:
         print_ast(a, depth)
         print_ast(b, depth)
     elif type_id == NODE_BREAK:
-        print_string("break")
+        print_string(s_break)
         print_char(ord('\n'))
     elif type_id == NODE_CONTINUE:
-        print_string("continue")
+        print_string(s_continue)
         print_char(ord('\n'))
 
 # -----------------------------------------------------------------------------
@@ -2594,7 +2714,7 @@ def emit_hex_digit(value: int) -> None:
 
 # Emits a byte as two hexadecimal digits.
 def emit_hex_byte(value: int) -> None:
-    emit_string("hex ")
+    emit_string(s_hex_)
     emit_hex_digit((value >> 4) & 0x0F)
     emit_hex_digit(value & 0x0F)
 
@@ -2730,15 +2850,15 @@ def is_floating_type(type_id: int) -> bool:
 # Emits the textual representation of a WebAssembly value type.
 def emit_type(type_id: int) -> None:
     if type_id == TYPE_VOID:
-        emit_string("void")
+        emit_string(s_void)
     elif type_id == TYPE_I32:
-        emit_string("i32")
+        emit_string(s_i32)
     elif type_id == TYPE_I64:
-        emit_string("i64")
+        emit_string(s_i64)
     elif type_id == TYPE_F32:
-        emit_string("f32")
+        emit_string(s_f32)
     elif type_id == TYPE_F64:
-        emit_string("f64")
+        emit_string(s_f64)
     else:
         runtime_error(s_unsupported_type)
 
@@ -2754,32 +2874,32 @@ def generate_conversion(source_type: int, target_type: int, node: int) -> None:
 
     if target_type == TYPE_I32:
         if source_type == TYPE_I64:
-            wal_instruction(TYPE_I32, "wrap_i64")
+            wal_instruction(TYPE_I32, s_wrap_i64)
         elif source_type == TYPE_F32:
-            wal_instruction(TYPE_I32, "trunc_f32_s")
+            wal_instruction(TYPE_I32, s_trunc_f32_s)
         elif source_type == TYPE_F64:
-            wal_instruction(TYPE_I32, "trunc_f64_s")
+            wal_instruction(TYPE_I32, s_trunc_f64_s)
     elif target_type == TYPE_I64:
         if source_type == TYPE_I32:
-            wal_instruction(TYPE_I64, "extend_i32_s")
+            wal_instruction(TYPE_I64, s_extend_i32_s)
         elif source_type == TYPE_F32:
-            wal_instruction(TYPE_I64, "trunc_f32_s")
+            wal_instruction(TYPE_I64, s_trunc_f32_s)
         elif source_type == TYPE_F64:
-            wal_instruction(TYPE_I64, "trunc_f64_s")
+            wal_instruction(TYPE_I64, s_trunc_f64_s)
     elif target_type == TYPE_F32:
         if source_type == TYPE_I32:
-            wal_instruction(TYPE_F32, "convert_i32_s")
+            wal_instruction(TYPE_F32, s_convert_i32_s)
         elif source_type == TYPE_I64:
-            wal_instruction(TYPE_F32, "convert_i64_s")
+            wal_instruction(TYPE_F32, s_convert_i64_s)
         elif source_type == TYPE_F64:
-            wal_instruction(TYPE_F32, "demote_f64")
+            wal_instruction(TYPE_F32, s_demote_f64)
     elif target_type == TYPE_F64:
         if source_type == TYPE_I32:
-            wal_instruction(TYPE_F64, "convert_i32_s")
+            wal_instruction(TYPE_F64, s_convert_i32_s)
         elif source_type == TYPE_I64:
-            wal_instruction(TYPE_F64, "convert_i64_s")
+            wal_instruction(TYPE_F64, s_convert_i64_s)
         elif source_type == TYPE_F32:
-            wal_instruction(TYPE_F64, "promote_f32")
+            wal_instruction(TYPE_F64, s_promote_f32)
 
 # Returns the size of a WebAssembly numeric type in bytes.
 def get_type_size(type_id: int) -> int:
@@ -2808,7 +2928,7 @@ def wal_simple_instruction(instruction: str) -> None:
 def wal_index_instruction(instruction: str, index: int) -> None:
     emit_string(instruction)
     emit_space()
-    emit_string("uleb ")
+    emit_string(s_uleb_)
     emit_integer(index)
     emit_newline()
 
@@ -2818,7 +2938,7 @@ def wal_control_instruction(instruction: str, type_id: int, label: str = "", dep
     emit_space()
 
     if type_id == TYPE_VOID:
-        emit_string("NO_RETURN")
+        emit_string(s_NO_RETURN)
     else:
         emit_type(type_id)
 
@@ -2841,7 +2961,7 @@ def wal_const_integer(type_id: int, value: int) -> None:
         runtime_error(s_unsupported_type)
 
     emit_type(type_id)
-    emit_string(".const sleb ")
+    emit_string(s__dot_const_sleb_)
     emit_integer(value)
     emit_newline()
 
@@ -2851,12 +2971,12 @@ def wal_const_floating(type_id: int, value: float) -> None:
         runtime_error(s_unsupported_type)
 
     emit_type(type_id)
-    emit_string(".const ")
+    emit_string(s__dot_const_)
 
     if type_id == TYPE_F32:
-        emit_string("float32 ")
+        emit_string(s_float32_)
     elif type_id == TYPE_F64:
-        emit_string("float64 ")
+        emit_string(s_float64_)
 
     emit_floating(value)
     emit_newline()
@@ -2873,63 +2993,63 @@ def emit_local_name(symbol: int) -> None:
 
 # Emits an instruction to retrieve a local variable.
 def wal_local_get(symbol: int) -> None:
-    emit_string("local.get $")
+    emit_string(s_local_dot_get_ds_)
     emit_local_name(symbol)
     emit_newline()
 
 # Emits an instruction to store a local variable.
 def wal_local_set(symbol: int) -> None:
-    emit_string("local.set $")
+    emit_string(s_local_dot_set_ds_)
     emit_local_name(symbol)
     emit_newline()
 
 # Emits an instruction to store a local variable while preserving its value.
 def wal_local_tee(symbol: int) -> None:
-    emit_string("local.tee $")
+    emit_string(s_local_dot_tee_ds_)
     emit_local_name(symbol)
     emit_newline()
 
 # Emits an instruction to retrieve a global variable.
 def wal_global_get(symbol: int) -> None:
-    emit_string("global.get $gl_")
+    emit_string(s_global_dot_get_ds_gl_)
     emit_symbol_name(symbol)
     emit_newline()
 
 # Emits an instruction to store a global variable.
 def wal_global_set(symbol: int) -> None:
-    emit_string("global.set $gl_")
+    emit_string(s_global_dot_set_ds_gl_)
     emit_symbol_name(symbol)
     emit_newline()
 
 # Emits a function call instruction.
 def wal_call(symbol: int) -> None:
-    emit_string("call ")
+    emit_string(s_call_)
     wal_function_reference(symbol)
     emit_newline()
 
 # Emits a function return instruction.
 def wal_return() -> None:
-    wal_simple_instruction("return")
+    wal_simple_instruction(s_return)
 
 # Emits an instruction to discard the top stack value.
 def wal_drop() -> None:
-    wal_simple_instruction("drop")
+    wal_simple_instruction(s_drop)
 
 # Emits an instruction to load a value from linear memory.
 def wal_load(type_id: int, alignment: int, offset: int) -> None:
     emit_type(type_id)
-    emit_string(".load uleb ")
+    emit_string(s__dot_load_uleb_)
     emit_integer(alignment)
-    emit_string(" uleb ")
+    emit_string(s__uleb_)
     emit_integer(offset)
     emit_newline()
 
 # Emits an instruction to store a value into linear memory.
 def wal_store(type_id: int, alignment: int, offset: int) -> None:
     emit_type(type_id)
-    emit_string(".store uleb ")
+    emit_string(s__dot_store_uleb_)
     emit_integer(alignment)
-    emit_string(" uleb ")
+    emit_string(s__uleb_)
     emit_integer(offset)
     emit_newline()
 
@@ -2937,79 +3057,79 @@ def wal_store(type_id: int, alignment: int, offset: int) -> None:
 def wal_label_definition(name: str, depth: int) -> None:
     emit(ord('@'))
     emit_string(name)
-    emit_string("_s")
+    emit_string(s__s)
     emit_integer(depth)
 
 # Emits a control-flow label reference.
 def wal_label_reference(name: str, depth: int) -> None:
     emit(ord('^'))
     emit_string(name)
-    emit_string("_s")
+    emit_string(s__s)
     emit_integer(depth)
 
 # Emits the beginning of a structured block.
 def wal_block(type_id: int = TYPE_VOID, label: str = 0, depth: int = 0) -> None:
-    wal_control_instruction("block", type_id, label, depth)
+    wal_control_instruction(s_block, type_id, label, depth)
 
 # Emits the beginning of a structured loop.
 def wal_loop(type_id: int = TYPE_VOID, label: str = 0, depth: int = 0) -> None:
-    wal_control_instruction("loop", type_id, label, depth)
+    wal_control_instruction(s_loop, type_id, label, depth)
 
 # Emits the beginning of a conditional block.
 def wal_if(type_id: int = TYPE_VOID) -> None:
-    wal_control_instruction("if", type_id)
+    wal_control_instruction(s_if, type_id)
 
 # Emits the alternative branch of a conditional block.
 def wal_else() -> None:
-    wal_simple_instruction("else")
+    wal_simple_instruction(s_else)
 
 # Emits an unconditional branch to a control-flow label.
 def wal_br(label: str, depth: int) -> None:
-    emit_string("br ")
+    emit_string(s_br_)
     wal_label_reference(label, depth)
     emit_newline()
 
 # Emits a conditional branch to a control-flow label.
 def wal_br_if(label: str, depth: int) -> None:
-    emit_string("br_if ")
+    emit_string(s_br_if_)
     wal_label_reference(label, depth)
     emit_newline()
 
 # Emits the end of a structured control block.
 def wal_end() -> None:
-    wal_simple_instruction("end")
+    wal_simple_instruction(s_end)
 
 # WAL SECTION MANAGEMENT ------------------------------------------------------
 
 # Emits the WAL module header.
 def wal_section_header() -> None:
-    emit_string("SECTION_HEADER")
+    emit_string(s_SECTION_HEADER)
     emit_newline()
 
 # Emits the beginning of a WAL section.
 def wal_section_begin(section: int) -> None:
     set_output_section(section)
 
-    emit_string("SECTION ")
+    emit_string(s_SECTION_)
 
     if section == SECTION_TYPE:
-        emit_string("SECTION_TYPE")
+        emit_string(s_SECTION_TYPE)
     elif section == SECTION_IMPORT:
-        emit_string("SECTION_IMPORT")
+        emit_string(s_SECTION_IMPORT)
     elif section == SECTION_FUNCTION:
-        emit_string("SECTION_FUNCTION")
+        emit_string(s_SECTION_FUNCTION)
     elif section == SECTION_MEMORY:
-        emit_string("SECTION_MEMORY")
+        emit_string(s_SECTION_MEMORY)
     elif section == SECTION_GLOBAL:
-        emit_string("SECTION_GLOBAL")
+        emit_string(s_SECTION_GLOBAL)
     elif section == SECTION_EXPORT:
-        emit_string("SECTION_EXPORT")
+        emit_string(s_SECTION_EXPORT)
     elif section == SECTION_CODE:
-        emit_string("SECTION_CODE")
+        emit_string(s_SECTION_CODE)
     elif section == SECTION_DATA:
-        emit_string("SECTION_DATA")
+        emit_string(s_SECTION_DATA)
     elif section == SECTION_CUSTOM:
-        emit_string("SECTION_CUSTOM")
+        emit_string(s_SECTION_CUSTOM)
     else:
         runtime_error(s_Invalid_codegen_output_section)
 
@@ -3017,7 +3137,7 @@ def wal_section_begin(section: int) -> None:
 
 # Emits the end of a WAL section.
 def wal_section_end() -> None:
-    emit_string("SECTION_END")
+    emit_string(s_SECTION_END)
     emit_newline()
     emit_newline()
 
@@ -3028,10 +3148,10 @@ def wal_define_type(signature: int) -> None:
     return_type = get_wasm_type(get_node_a(signature))
     current = get_node_b(signature)
 
-    emit_string("define_type FUNCTION ")
+    emit_string(s_define_type_FUNCTION_)
 
     if current == NULL_NODE:
-        emit_string("void ")
+        emit_string(s_void_space)
     else:
         while current != NULL_NODE:
             parameter = get_node_a(current)
@@ -3041,7 +3161,7 @@ def wal_define_type(signature: int) -> None:
             current = get_node_b(current)
             emit_space()
 
-    emit_string("-> ")
+    emit_string(s_right_arrow_)
     emit_type(return_type)
     emit_newline()
 
@@ -3050,10 +3170,10 @@ def wal_type_reference(signature: int) -> None:
     return_type = get_wasm_type(get_node_a(signature))
     current = get_node_b(signature)
 
-    emit_string("$t_")
+    emit_string(s_ds_t_)
 
     if current == NULL_NODE:
-        emit_string("void_")
+        emit_string(s_void_prefix)
     else:
         while current != NULL_NODE:
             parameter = get_node_a(current)
@@ -3063,16 +3183,16 @@ def wal_type_reference(signature: int) -> None:
             current = get_node_b(current)
             emit(ord('_'))
 
-    emit_string("_")
+    emit_string(s__)
     emit_type(return_type)
 
 # Emits an imported function definition.
 def wal_define_import(symbol: int) -> None:
     signature = get_symbol_type(symbol)
 
-    emit_string("define_import env ")
+    emit_string(s_define_import_env_)
     emit_symbol_name(symbol)
-    emit_string(" FUNCTION_KIND ")
+    emit_string(s__FUNCTION_KIND_)
     wal_type_reference(signature)
 
     emit_newline()
@@ -3081,7 +3201,7 @@ def wal_define_import(symbol: int) -> None:
 def wal_define_function(symbol: int) -> None:
     signature = get_symbol_type(symbol)
 
-    emit_string("define_function ")
+    emit_string(s_define_function_)
     wal_type_reference(signature)
     emit_space()
     emit_symbol_name(symbol)
@@ -3093,12 +3213,12 @@ def wal_define_global(symbol: int, value: int | float = 0) -> None:
     flags = get_symbol_flags(symbol)
     type_id = get_symbol_wasm_type(symbol)
 
-    emit_string("define_global ")
+    emit_string(s_define_global_)
 
     if flags & FLAG_CONST:
-        emit_string("IMMUTABLE ")
+        emit_string(s_IMMUTABLE_)
     else:
-        emit_string("MUTABLE ")
+        emit_string(s_MUTABLE_)
 
     emit_symbol_name(symbol)
     emit_space()
@@ -3114,19 +3234,19 @@ def wal_define_global(symbol: int, value: int | float = 0) -> None:
 
 # Emits a symbolic function reference.
 def wal_function_reference(symbol: int) -> None:
-    emit_string("$f_")
+    emit_string(s_ds_f_)
     if get_symbol_flags(symbol) & FLAG_IMPORT:
-        emit_string("env_")
+        emit_string(s_env_)
     emit_symbol_name(symbol)
 
 # Emits an exported symbol definition.
 def wal_define_export(symbol: int) -> None:
     kind = get_symbol_kind(symbol)
     if kind == SYMBOL_FUNCTION:
-        emit_string("define_export ")
+        emit_string(s_define_export_)
         emit_symbol_name(symbol)
 
-        emit_string(" FUNCTION_KIND ")
+        emit_string(s__FUNCTION_KIND_)
         wal_function_reference(symbol)
 
         emit_newline()
@@ -3141,23 +3261,23 @@ def wal_define_memory(minimum: int, maximum: int = -1, name: int = 0) -> None:
         if maximum < minimum or maximum > 65536:
             runtime_error(s_invalid_memory_size)
 
-    emit_string("define_memory ")
+    emit_string(s_define_memory_)
     if maximum == -1:
-        emit_string("0 ")
+        emit_string(s_0_)
         emit_integer(minimum)
     else:
-        emit_string("1 ")
+        emit_string(s_1_)
         emit_integer(minimum)
         emit_space()
         emit_integer(maximum)
 
     emit_space()
     if name == 0:
-        emit_string("memory")
+        emit_string(s_memory)
     elif name == 1:
-        emit_string("working")
+        emit_string(s_working)
     else:
-        emit_string("mem")
+        emit_string(s_mem)
         emit_integer(name)
     emit_newline()
 
@@ -3166,9 +3286,9 @@ def wal_define_code(symbol: int) -> None:
     signature = get_symbol_type(symbol)
     current = get_node_b(signature)
 
-    emit_string("define_code")
+    emit_string(s_define_code)
     if current == NULL_NODE:
-        emit_string(" none")
+        emit_string(s__none)
     else:
         while current != NULL_NODE:
             parameter = get_node_a(current)
@@ -3186,14 +3306,14 @@ def wal_define_code(symbol: int) -> None:
 
 # Emits the end of a function code definition.
 def wal_code_end() -> None:
-    emit_string("code_end")
+    emit_string(s_code_end)
     emit_newline()
     emit_newline()
 
 # Emits the local variable declarations belonging to a function.
 def wal_define_locals(function: int) -> None:
     function_scope = get_symbol_declaration(function)
-    emit_string("define_locals")
+    emit_string(s_define_locals)
 
     symbol = 1
     symbol_count = symbol_pointer // SYMBOL_LENGTH
@@ -3214,15 +3334,15 @@ def wal_define_locals(function: int) -> None:
         symbol += 1
 
     if codegen_has_arrays:
-        emit_string(" i32 0_address i32 0_value_i32 i64 0_value_i64 f32 0_value_f32 f64 0_value_f64")
+        emit_string(s__i32_0_address_i32_0_value_i32_i64_0_value_i64_f32_0_value_f32_f64_0_value_f64)
         found_local = True
 
     if codegen_frame_size:
-        emit_string(" i32 0_frame")
+        emit_string(s__i32_0_frame)
         found_local = True
 
     if not found_local:
-        emit_string(" none")
+        emit_string(s__none)
     emit_newline()
 
 # SYMBOL ACCESS ---------------------------------------------------------------
@@ -3421,7 +3541,7 @@ def generate_global_section() -> None:
     if codegen_has_stack:
         wal_section_begin(SECTION_GLOBAL)
         section_started = True
-        emit_string("define_global MUTABLE 0_stack i32 ")
+        emit_string(s_define_global_MUTABLE_0_stack_i32_)
         emit_integer((codegen_static_memory_ptr + 7) & ~7)
         emit_newline()
 
@@ -3513,39 +3633,39 @@ def generate_function(node: int) -> None:
         codegen_error(node, s_missing_function_body)
 
     if codegen_frame_size:
-        wal_simple_instruction("global.get $gl_0_stack")
-        wal_simple_instruction("local.set $0_frame")
+        wal_simple_instruction(s_global_dot_get_ds_gl_0_stack)
+        wal_simple_instruction(s_local_dot_set_ds_0_frame)
 
         # Trap before the frame can wrap around or extend beyond linear memory.
         wal_frame_pointer_get()
         wal_const_integer(TYPE_I32, -codegen_frame_size)
-        wal_instruction(TYPE_I32, "ge_u")
+        wal_instruction(TYPE_I32, s_ge_u)
         wal_if()
-        wal_simple_instruction("unreachable")
+        wal_simple_instruction(s_unreachable)
         wal_end()
 
         wal_frame_pointer_get()
         wal_const_integer(TYPE_I32, codegen_frame_size - 1)
-        wal_instruction(TYPE_I32, "add")
+        wal_instruction(TYPE_I32, s_add)
         wal_const_integer(TYPE_I32, 16)
-        wal_instruction(TYPE_I32, "shr_u")
-        wal_simple_instruction("memory.size uleb 0")
-        wal_instruction(TYPE_I32, "ge_u")
+        wal_instruction(TYPE_I32, s_shr_u)
+        wal_simple_instruction(s_memory_dot_size_uleb_0)
+        wal_instruction(TYPE_I32, s_ge_u)
         wal_if()
-        wal_simple_instruction("unreachable")
+        wal_simple_instruction(s_unreachable)
         wal_end()
 
         wal_frame_pointer_get()
         wal_const_integer(TYPE_I32, codegen_frame_size)
-        wal_instruction(TYPE_I32, "add")
-        wal_simple_instruction("global.set $gl_0_stack")
+        wal_instruction(TYPE_I32, s_add)
+        wal_simple_instruction(s_global_dot_set_ds_gl_0_stack)
 
     generate_block(body)
 
     wal_restore_frame()
     # Wasm validates fallthrough even when both branches of a final if return.
     if codegen_current_return_type != TYPE_VOID:
-        wal_simple_instruction("unreachable")
+        wal_simple_instruction(s_unreachable)
     wal_code_end()
 
     codegen_current_function = NULL_SYMBOL
@@ -3749,13 +3869,13 @@ def generate_statement(node: int) -> None:
 def generate_break(node: int) -> None:
     if codegen_loop_depth == 0:
         codegen_error(node, s_break_outside_loop)
-    wal_br("break", codegen_loop_depth)
+    wal_br(s_break, codegen_loop_depth)
 
 # Generates a continue statement.
 def generate_continue(node: int) -> None:
     if codegen_loop_depth == 0:
         codegen_error(node, s_continue_outside_loop)
-    wal_br("continue", codegen_loop_depth)
+    wal_br(s_continue, codegen_loop_depth)
 
 # Generates an if statement and its optional else branch.
 def generate_if(node: int) -> None:
@@ -3786,11 +3906,11 @@ def generate_while(node: int) -> None:
     wal_loop(TYPE_VOID, "continue", codegen_loop_depth)
 
     generate_condition(condition)
-    wal_instruction(TYPE_I32, "eqz")
+    wal_instruction(TYPE_I32, s_eqz)
 
-    wal_br_if("break", codegen_loop_depth)
+    wal_br_if(s_break, codegen_loop_depth)
     generate_statement(body)
-    wal_br("continue", codegen_loop_depth)
+    wal_br(s_continue, codegen_loop_depth)
 
     wal_end()
     wal_end()
@@ -3830,17 +3950,17 @@ def generate_condition(node: int) -> None:
     generate_expression(node)
 
     if type_id == TYPE_I32:
-        wal_instruction(TYPE_I32, "eqz")
-        wal_instruction(TYPE_I32, "eqz")
+        wal_instruction(TYPE_I32, s_eqz)
+        wal_instruction(TYPE_I32, s_eqz)
     elif type_id == TYPE_I64:
-        wal_instruction(TYPE_I64, "eqz")
-        wal_instruction(TYPE_I32, "eqz")
+        wal_instruction(TYPE_I64, s_eqz)
+        wal_instruction(TYPE_I32, s_eqz)
     elif type_id == TYPE_F32:
         wal_const_floating(TYPE_F32, 0.0)
-        wal_instruction(TYPE_F32, "ne")
+        wal_instruction(TYPE_F32, s_ne)
     elif type_id == TYPE_F64:
         wal_const_floating(TYPE_F64, 0.0)
-        wal_instruction(TYPE_F64, "ne")
+        wal_instruction(TYPE_F64, s_ne)
     else:
         codegen_error(node, s_invalid_condition_type)
 
@@ -3936,53 +4056,53 @@ def generate_binary_operator(node: int, type_id: int) -> None:
     if not integer and not floating:
         codegen_error(node, s_unsupported_type)
     if operator == op_add:
-        wal_instruction(type_id, "add")
+        wal_instruction(type_id, s_add)
     elif operator == op_sub:
-        wal_instruction(type_id, "sub")
+        wal_instruction(type_id, s_sub)
     elif operator == op_mul:
-        wal_instruction(type_id, "mul")
+        wal_instruction(type_id, s_mul)
     elif operator == op_div:
         if integer:
-            wal_instruction(type_id, "div_s")
+            wal_instruction(type_id, s_div_s)
         else:
-            wal_instruction(type_id, "div")
+            wal_instruction(type_id, s_div)
     elif operator == op_mod and integer:
-        wal_instruction(type_id, "rem_s")
+        wal_instruction(type_id, s_rem_s)
     elif operator == op_eq:
-        wal_instruction(type_id, "eq")
+        wal_instruction(type_id, s_eq)
     elif operator == op_neq:
-        wal_instruction(type_id, "ne")
+        wal_instruction(type_id, s_ne)
     elif operator == op_lt:
         if integer:
-            wal_instruction(type_id, "lt_s")
+            wal_instruction(type_id, s_lt_s)
         else:
-            wal_instruction(type_id, "lt")
+            wal_instruction(type_id, s_lt)
     elif operator == op_gt:
         if integer:
-            wal_instruction(type_id, "gt_s")
+            wal_instruction(type_id, s_gt_s)
         else:
-            wal_instruction(type_id, "gt")
+            wal_instruction(type_id, s_gt)
     elif operator == op_lte:
         if integer:
-            wal_instruction(type_id, "le_s")
+            wal_instruction(type_id, s_le_s)
         else:
-            wal_instruction(type_id, "le")
+            wal_instruction(type_id, s_le)
     elif operator == op_gte:
         if integer:
-            wal_instruction(type_id, "ge_s")
+            wal_instruction(type_id, s_ge_s)
         else:
-            wal_instruction(type_id, "ge")
+            wal_instruction(type_id, s_ge)
     elif integer:
         if operator == op_bitwise_and:
-            wal_instruction(type_id, "and")
+            wal_instruction(type_id, s_and)
         elif operator == op_bitwise_or:
-            wal_instruction(type_id, "or")
+            wal_instruction(type_id, s_or)
         elif operator == op_bitwise_xor:
-            wal_instruction(type_id, "xor")
+            wal_instruction(type_id, s_xor)
         elif operator == op_shl:
-            wal_instruction(type_id, "shl")
+            wal_instruction(type_id, s_shl)
         elif operator == op_shr:
-            wal_instruction(type_id, "shr_s")
+            wal_instruction(type_id, s_shr_s)
         else:
             codegen_error(node, s_invalid_operator)
     else:
@@ -4000,7 +4120,7 @@ def generate_unary(node: int) -> None:
 
     if operator == op_logical_not:
         generate_condition(operand)
-        wal_instruction(TYPE_I32, "eqz")
+        wal_instruction(TYPE_I32, s_eqz)
         return
 
     if operator == op_sub and is_integer_type(type_id):
@@ -4017,9 +4137,9 @@ def generate_unary_operator(node: int, type_id: int) -> None:
 
     elif operator == op_sub:
         if is_integer_type(type_id):
-            wal_instruction(type_id, "sub")
+            wal_instruction(type_id, s_sub)
         elif is_floating_type(type_id):
-            wal_instruction(type_id, "neg")
+            wal_instruction(type_id, s_neg)
         else:
             codegen_error(node, s_invalid_operator)
     else:
@@ -4049,11 +4169,11 @@ def generate_update(node: int, destination: int, operator: int, expression: int)
     if indexed:
         generate_index_address(destination)
         if operator != op_assign:
-            wal_simple_instruction("local.tee $0_address")
-            wal_simple_instruction("local.get $0_address")
+            wal_simple_instruction(s_local_dot_tee_ds_0_address)
+            wal_simple_instruction(s_local_dot_get_ds_0_address)
             wal_load(target_type, get_type_alignment(target_type), 0)
             if postfix:
-                emit_value_local("local.tee", target_type)
+                emit_value_local(s_local_dot_tee, target_type)
     elif operator != op_assign:
         if postfix:
             generate_symbol_get(symbol)
@@ -4065,9 +4185,9 @@ def generate_update(node: int, destination: int, operator: int, expression: int)
         else:
             wal_const_floating(target_type, 1.0)
         if operator == op_increment:
-            wal_instruction(target_type, "add")
+            wal_instruction(target_type, s_add)
         else:
-            wal_instruction(target_type, "sub")
+            wal_instruction(target_type, s_sub)
     elif operator == op_add_assign or operator == op_sub_assign or operator == op_mul_assign or operator == op_div_assign:
         source_type = get_expression_type(expression)
         common_type = get_common_type(target_type, source_type, node)
@@ -4075,15 +4195,15 @@ def generate_update(node: int, destination: int, operator: int, expression: int)
         generate_expression(expression)
         generate_conversion(source_type, common_type, expression)
         if operator == op_add_assign:
-            wal_instruction(common_type, "add")
+            wal_instruction(common_type, s_add)
         elif operator == op_sub_assign:
-            wal_instruction(common_type, "sub")
+            wal_instruction(common_type, s_sub)
         elif operator == op_mul_assign:
-            wal_instruction(common_type, "mul")
+            wal_instruction(common_type, s_mul)
         elif is_integer_type(common_type):
-            wal_instruction(common_type, "div_s")
+            wal_instruction(common_type, s_div_s)
         else:
-            wal_instruction(common_type, "div")
+            wal_instruction(common_type, s_div)
         generate_conversion(common_type, target_type, node)
     elif operator == op_assign:
         source_type = get_expression_type(expression)
@@ -4094,9 +4214,9 @@ def generate_update(node: int, destination: int, operator: int, expression: int)
 
     if indexed:
         if not postfix:
-            emit_value_local("local.tee", target_type)
+            emit_value_local(s_local_dot_tee, target_type)
         wal_store(target_type, get_type_alignment(target_type), 0)
-        emit_value_local("local.get", target_type)
+        emit_value_local(s_local_dot_get, target_type)
     elif postfix:
         generate_symbol_set(symbol)
     elif get_symbol_kind(symbol) == SYMBOL_GLOBAL:
@@ -4108,7 +4228,7 @@ def generate_update(node: int, destination: int, operator: int, expression: int)
 # Emits an access to the temporary holding an indexed assignment result.
 def emit_value_local(instruction: str, type_id: int) -> None:
     emit_string(instruction)
-    emit_string(" $0_value_")
+    emit_string(s__ds_0_value_)
     emit_type(type_id)
     emit_newline()
 
@@ -4171,8 +4291,8 @@ def generate_index_address(node: int) -> None:
 
     wal_const_integer(TYPE_I32, get_memory_size(element_type))
 
-    wal_instruction(TYPE_I32, "mul")
-    wal_instruction(TYPE_I32, "add")
+    wal_instruction(TYPE_I32, s_mul)
+    wal_instruction(TYPE_I32, s_add)
 
 # Generates the linear memory address of a symbol.
 def generate_symbol_address(node: int) -> None:
@@ -4187,7 +4307,7 @@ def generate_symbol_address(node: int) -> None:
 
         wal_frame_pointer_get()
         wal_const_integer(TYPE_I32, offset)
-        wal_instruction(TYPE_I32, "add")
+        wal_instruction(TYPE_I32, s_add)
     else:
         codegen_error(node, s_symbol_not_addressable)
 
@@ -4307,13 +4427,13 @@ def allocate_stack_frame(function: int) -> None:
 
 # Retrieves the frame base saved on function entry.
 def wal_frame_pointer_get() -> None:
-    wal_simple_instruction("local.get $0_frame")
+    wal_simple_instruction(s_local_dot_get_ds_0_frame)
 
 # Releases local array storage on return or fallthrough.
 def wal_restore_frame() -> None:
     if codegen_frame_size:
         wal_frame_pointer_get()
-        wal_simple_instruction("global.set $gl_0_stack")
+        wal_simple_instruction(s_global_dot_set_ds_gl_0_stack)
 
 # Generates the address of an assignable memory expression.
 def generate_address(node: int) -> None:
@@ -4538,9 +4658,9 @@ def generate_string_literal(token: int) -> int:
     else:
         set_output_section(SECTION_DATA)
 
-    emit_string("define_data active ")
+    emit_string(s_define_data_active_)
     emit_integer(address)
-    emit_string(" DATA ")
+    emit_string(s__DATA_)
     emit_integer(size)
     emit_string(" ")
 
