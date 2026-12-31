@@ -157,6 +157,7 @@ s_missing_return_value = "Codegen Error, Missing return value.\0"
 s_invalid_condition_type = "Codegen Error, Invalid condition type.\0"
 s_invalid_expression = "Codegen Error, Invalid Expression.\0"
 s_invalid_literal = "Codegen Error, Invalid Literal.\0"
+s_integer_range = "Codegen Error, Integer literal outside signed 64-bit range.\0"
 s_invalid_operator = "Codegen Error, Invalid Operator.\0"
 s_invalid_assignment = "Codegen Error, Invalid Assignment.\0"
 s_assignment_to_constant = "Codegen Error, Assignment to Constant.\0"
@@ -1686,9 +1687,11 @@ def print_ast(node: int, depth: int = 0) -> None:
         print_ast(a, depth)
         print_ast(b, depth)
     elif type_id == NODE_BREAK:
-        print("break")
+        print_string("break")
+        print_char(ord('\n'))
     elif type_id == NODE_CONTINUE:
-        print("continue")
+        print_string("continue")
+        print_char(ord('\n'))
 
 # -----------------------------------------------------------------------------
 # Symbolizer
@@ -2555,7 +2558,14 @@ def emit_integer(number: int) -> None:
 
 # Emits the textual representation of a floating-point number.
 def emit_floating(number: float) -> None:
-    emit_string(str(number))
+    # The assembler reads decimal digits and a point, without exponent syntax.
+    text = str(number)
+    if 'e' in text:
+        from decimal import Decimal
+        text = format(Decimal(text), 'f')
+        if '.' not in text:
+            text += '.0'
+    emit_string(text)
 
 # Emits the original source text associated with a lexer token.
 def emit_token(token: int) -> None:
@@ -3270,12 +3280,6 @@ def codegen() -> None:
     generate_program(root_node)
 
     assemble_output()
-    write_output()
-
-# Writes the completed WAL output to a file.
-def write_output() -> None:
-    with open(output_path, "wb") as file:
-        file.write(bytes(output_buffer[:output_buffer_ptr])) # python specific code
 
 # Generates all sections belonging to the program.
 def generate_program(node: int) -> None:
@@ -3539,6 +3543,9 @@ def generate_function(node: int) -> None:
     generate_block(body)
 
     wal_restore_frame()
+    # Wasm validates fallthrough even when both branches of a final if return.
+    if codegen_current_return_type != TYPE_VOID:
+        wal_simple_instruction("unreachable")
     wal_code_end()
 
     codegen_current_function = NULL_SYMBOL
@@ -3645,7 +3652,14 @@ def evaluate_constant_expression_int(node: int) -> int:
             return int(left >= right)
     elif node_type == NODE_UNARY:
         operator = get_token_type(get_node_a(node))
-        value = evaluate_constant_expression_int(get_node_b(node))
+        operand = get_node_b(node)
+        # The lexer separates the minus sign from the magnitude of INT64_MIN.
+        if operator == op_sub and get_node_type(operand) == NODE_LITERAL:
+            token = get_node_a(operand)
+            token_type = get_token_type(token)
+            if token_type == other_unsigned_integer:
+                return token_to_integer(token, True)
+        value = evaluate_constant_expression_int(operand)
         if operator == op_add:
             return value
         elif operator == op_sub:
@@ -4054,13 +4068,22 @@ def generate_update(node: int, destination: int, operator: int, expression: int)
             wal_instruction(target_type, "add")
         else:
             wal_instruction(target_type, "sub")
-    elif operator == op_add_assign:
+    elif operator == op_add_assign or operator == op_sub_assign or operator == op_mul_assign or operator == op_div_assign:
         source_type = get_expression_type(expression)
         common_type = get_common_type(target_type, source_type, node)
         generate_conversion(target_type, common_type, destination)
         generate_expression(expression)
         generate_conversion(source_type, common_type, expression)
-        wal_instruction(common_type, "add")
+        if operator == op_add_assign:
+            wal_instruction(common_type, "add")
+        elif operator == op_sub_assign:
+            wal_instruction(common_type, "sub")
+        elif operator == op_mul_assign:
+            wal_instruction(common_type, "mul")
+        elif is_integer_type(common_type):
+            wal_instruction(common_type, "div_s")
+        else:
+            wal_instruction(common_type, "div")
         generate_conversion(common_type, target_type, node)
     elif operator == op_assign:
         source_type = get_expression_type(expression)
@@ -4330,11 +4353,12 @@ def generate_logical_or(node: int) -> None:
 # LITERAL CONVERSION ----------------------------------------------------------
 
 # Converts an integer literal token into an integer value.
-def token_to_integer(token: int) -> int:
+def token_to_integer(token: int, negative: bool = False) -> int:
     length = get_token_length(token)
     index = 0
     value = 0
-    negative = False
+    # Both signed limits have the same leading digits and differ in the last digit.
+    limit_div_10 = ((1 << 63) - 1) // 10
 
     if length > 0:
         char = get_token_character(token, 0)
@@ -4354,7 +4378,10 @@ def token_to_integer(token: int) -> int:
         if char < ord('0') or char > ord('9'):
             codegen_token_error(token, s_invalid_literal)
 
-        value = value * 10 + (char - ord('0'))
+        digit = char - ord('0')
+        if value > limit_div_10 or (value == limit_div_10 and digit > 7 + negative):
+            codegen_token_error(token, s_integer_range)
+        value = value * 10 + digit
         index += 1
 
     if negative:
@@ -4715,7 +4742,6 @@ def main():
     symbolize()
     #print_symbol_table()
     codegen()
-    print_codegen_output()
 
 def _start():
     handle_cli_input()

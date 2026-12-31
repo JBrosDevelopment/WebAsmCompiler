@@ -274,7 +274,7 @@ const set = (name, value) => data.setUint32(payload.globals[name], value, true);
 for (const [name, value] of Object.entries(payload.tokens)) assert.equal(get(name), value, name);
 assert.equal(get('parser_pointer'), 16);
 assert.equal(get('parser_stack_length'), parser.length);
-assert.equal(get('symbol_pointer'), 24);
+assert.equal(get('symbol_pointer'), 28);
 assert.equal(get('symbol_buffer_length'), symbols.length);
 assert.equal(get('binding_buffer_length'), bindings.length);
 assert.equal(get('scope_buffer_length'), scopes.length);
@@ -343,9 +343,7 @@ console.log('Matched Python for ' + payload.lexerCases + ' lexer, ' + payload.pa
         temporary = Path(directory)
         def relative(file):
             return Path(file).relative_to(ROOT).as_posix()
-        assembler = temporary / 'assembler.wasm'
-        run('wasmtime', 'run', '--dir', '.', 'Assembler/bin/assembler.1.2.wal.wasm',
-            'Assembler/assembler.1.3.wal', relative(assembler))
+        assembler = ROOT / 'Assembler/bin/assembler.1.5.wal.wasm'
         exports = '\n'.join(f'    define_export test_{name} FUNCTION_KIND $f_{name}'
                             for name in sorted({test['function'] for test in tests}))
         exports += '\n    define_export test_source MEMORY_KIND $m_source\n    define_export test_lexer MEMORY_KIND $m_lexer\n'
